@@ -137,6 +137,7 @@ import { requireCurrentLinuxHostCertification, type LinuxHostCertificationOption
 import { platformConsolePage } from "./platform-console.ts";
 import { platformMarketingPage } from "./platform-marketing.ts";
 import {
+  createBufferedResponse,
   readRequestBytes,
   hasCanonicalRequestTarget,
   requestOriginAllowed,
@@ -3216,6 +3217,28 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     );
   };
 
+  const requireProviderPlacement = (requireCoordinator = false) => {
+    if (!providerPlacement || (requireCoordinator && !deploymentCoordinator)) {
+      throw new PlatformError(
+        409,
+        "PROVIDER_PLACEMENT_DISABLED",
+        "Provider placement is not enabled on this platform.",
+      );
+    }
+    return providerPlacement;
+  };
+
+  const projectBucketRuntimeConfig = (project: ProjectRow) => {
+    const quotas = projectQuotas(storage.internal, project, quotaDefaults);
+    return {
+      signingKey: projectBucketSigningKey(masterKey, project.id),
+      prefix: project.id,
+      publicOrigin: appUrlTemplate.replaceAll("{slug}", project.slug).replaceAll("{port}", String(project.port)),
+      maxBytes: quotas.bucketStorageBytesPerProject,
+      maxObjects: quotas.bucketObjectsPerProject,
+    };
+  };
+
   const queueProviderRelease = async (
     principal: TokenPrincipal,
     project: ProjectRow,
@@ -3240,13 +3263,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
       }
     };
     assertQueueCurrent();
-    if (!providerPlacement || !deploymentCoordinator) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
+    const activePlacement = requireProviderPlacement(true);
     const currentDesired = orchestrator.desired(project.id);
     // A staged candidate can lose authority before it receives a generation.
     // Compensation still needs a fresh verified observation and its acceptance
@@ -3334,13 +3351,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     const environment = frozenEnvironment ?? providerRuntimeEnvironment(
       config,
       decryptProjectSecrets(storage.internal, project.id, masterKey),
-      {
-        signingKey: projectBucketSigningKey(masterKey, project.id),
-        prefix: project.id,
-        publicOrigin: appUrlTemplate.replaceAll("{slug}", project.slug).replaceAll("{port}", String(project.port)),
-        maxBytes: projectQuotas(storage.internal, project, quotaDefaults).bucketStorageBytesPerProject,
-        maxObjects: projectQuotas(storage.internal, project, quotaDefaults).bucketObjectsPerProject,
-      },
+      projectBucketRuntimeConfig(project),
     );
     const encryptedEnvironment = encryptProviderEnvironment(environment, masterKey);
     const initialized = dependencyProviderInitialization(project.id);
@@ -3373,10 +3384,10 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
         placementMode: "stateful",
         nodeRequirements: {
           endpoint: true,
-          labels: providerPlacement.labels,
+          labels: activePlacement.labels,
         },
         capacityUnits: providerRuntimeCapacityUnits(config),
-        ...(providerPlacement.region ? { region: providerPlacement.region } : {}),
+        ...(activePlacement.region ? { region: activePlacement.region } : {}),
         runtimeProtocol: DEPLOYMENT_RUNTIME_PROTOCOL,
       });
       assertQueueCurrent();
@@ -3464,13 +3475,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
   }> => providerWriter(project.id, async () => {
     requireDeploymentRelease(release);
     requireNoProviderCanary(project.id);
-    if (!providerPlacement || !deploymentCoordinator) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
+    const activePlacement = requireProviderPlacement(true);
     if (
       project.activeGeneration === null
       || project.activeReleaseId !== release.id
@@ -3550,7 +3555,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     }
     const verification = selectedVerification
       ?? await verifyEncryptedProjectBackup(project, backupId);
-    if (verification.databaseBytes > providerPlacement.maxDatabaseBytes) {
+    if (verification.databaseBytes > activePlacement.maxDatabaseBytes) {
       throw new PlatformError(
         413,
         "PROVIDER_RESTORE_TOO_LARGE",
@@ -3589,13 +3594,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     const environment = providerRuntimeEnvironment(
       currentRelease.config,
       decryptProjectSecrets(storage.internal, project.id, masterKey),
-      {
-        signingKey: projectBucketSigningKey(masterKey, project.id),
-        prefix: project.id,
-        publicOrigin: appUrlTemplate.replaceAll("{slug}", project.slug).replaceAll("{port}", String(project.port)),
-        maxBytes: projectQuotas(storage.internal, project, quotaDefaults).bucketStorageBytesPerProject,
-        maxObjects: projectQuotas(storage.internal, project, quotaDefaults).bucketObjectsPerProject,
-      },
+      projectBucketRuntimeConfig(project),
     );
     const encryptedEnvironment = encryptProviderEnvironment(environment, masterKey);
     storage.internal.transaction(() => {
@@ -3626,9 +3625,9 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
         placementMode: "stateful",
         nodeRequirements: {
           endpoint: true,
-          labels: providerPlacement.labels,
+          labels: activePlacement.labels,
         },
-        ...(providerPlacement.region ? { region: providerPlacement.region } : {}),
+        ...(activePlacement.region ? { region: activePlacement.region } : {}),
         runtimeProtocol: DEPLOYMENT_RUNTIME_PROTOCOL,
       });
       if (desired.generation !== generation) {
@@ -3699,13 +3698,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     requireDeploymentRelease(release);
     requireNoProviderCanary(project.id);
     assertCurrent?.();
-    if (!providerPlacement || !deploymentCoordinator) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
+    const activePlacement = requireProviderPlacement(true);
     if (
       project.activeGeneration === null
       || project.activeReleaseId !== release.id
@@ -3817,7 +3810,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     }
     const verification = await verifyEncryptedProjectBackup(project, backupId);
       assertCurrent?.();
-    if (verification.databaseBytes > providerPlacement.maxDatabaseBytes) {
+    if (verification.databaseBytes > activePlacement.maxDatabaseBytes) {
       throw new PlatformError(
         413,
         "PROVIDER_FAILOVER_TOO_LARGE",
@@ -3846,13 +3839,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     const environment = providerRuntimeEnvironment(
       currentRelease.config,
       decryptProjectSecrets(storage.internal, project.id, masterKey),
-      {
-        signingKey: projectBucketSigningKey(masterKey, project.id),
-        prefix: project.id,
-        publicOrigin: appUrlTemplate.replaceAll("{slug}", project.slug).replaceAll("{port}", String(project.port)),
-        maxBytes: projectQuotas(storage.internal, project, quotaDefaults).bucketStorageBytesPerProject,
-        maxObjects: projectQuotas(storage.internal, project, quotaDefaults).bucketObjectsPerProject,
-      },
+      projectBucketRuntimeConfig(project),
     );
     const encryptedEnvironment = encryptProviderEnvironment(environment, masterKey);
     storage.internal.transaction((changes) => {
@@ -4397,164 +4384,29 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
   };
   const requireFreshPlatformAuthenticationForCanary = (principal: TokenPrincipal) => { if (options.freshAuthentication?.required) requireFreshPlatformAuthentication(principal); };
 
-  const fetchProviderDiagnostics = async (
-    project: ProjectRow,
-    release: ReleaseRow,
-    logLimit: number,
-  ): Promise<DockerDeploymentRuntimeDiagnostics> => {
-    if (!providerPlacement) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
-    const runtime = exactProviderRuntime(project, release);
-    const origin = exactProviderOrigin(project, runtime.nodeId);
-    const diagnosticsUrl = new URL(
-      deploymentProviderDiagnosticsPath(project.id),
-      `${origin}/`,
-    );
-    diagnosticsUrl.searchParams.set("logs", String(logLimit));
-    const maximum = 512 * 1024;
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(),
-      Math.min(5_000, providerPlacement.activationTimeoutMs),
-    );
-    let response: Response | undefined;
-    try {
-      response = await fetch(diagnosticsUrl.href, {
-        method: "GET",
-        redirect: "error",
-        cache: "no-store",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        signal: controller.signal,
-        headers: {
-          accept: DEPLOYMENT_PROVIDER_DIAGNOSTICS_MEDIA_TYPE,
-          "accept-encoding": "identity",
-          authorization: `Bearer ${providerControlToken(
-            masterKey,
-            project.id,
-            runtime.generation,
-          )}`,
-        },
-      });
-      if (
-        response.status !== 200
-        || response.redirected
-        || response.url !== diagnosticsUrl.href
-      ) {
-        await response.body?.cancel();
-        throw new Error(
-          `Provider diagnostics returned status ${response.status}.`,
-        );
-      }
-      const contentLength = response.headers.get("content-length");
-      if (
-        response.headers.get("content-type")
-          !== DEPLOYMENT_PROVIDER_DIAGNOSTICS_MEDIA_TYPE
-        || response.headers.has("content-encoding")
-        || !contentLength
-        || !/^[1-9][0-9]*$/u.test(contentLength)
-      ) {
-        await response.body?.cancel();
-        throw new Error("Provider diagnostics response metadata is invalid.");
-      }
-      const expectedBytes = Number(contentLength);
-      if (
-        !Number.isSafeInteger(expectedBytes)
-        || expectedBytes > maximum
-        || response.headers.get("x-clank-release-id") !== release.id
-        || response.headers.get("x-clank-runtime-generation")
-          !== String(runtime.generation)
-      ) {
-        await response.body?.cancel();
-        throw new Error("Provider diagnostics response identity is invalid.");
-      }
-      const bytes = await readBoundedResponseBytes(
-        response,
-        expectedBytes,
-        maximum,
-      );
-      const diagnostics = providerDiagnostics(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-      );
-      if (
-        diagnostics.projectId !== project.id
-        || diagnostics.releaseId !== release.id
-        || diagnostics.generation !== runtime.generation
-      ) {
-        throw new Error("Provider diagnostics payload identity is invalid.");
-      }
-      const currentProject = projectById(storage.internal, project.id);
-      const currentRelease = releaseById(storage.internal, release.id);
-      if (!currentProject || !currentRelease) {
-        throw new Error("Provider diagnostics project state changed.");
-      }
-      const confirmed = exactProviderRuntime(currentProject, currentRelease);
-      const confirmedOrigin = exactProviderOrigin(
-        currentProject,
-        confirmed.nodeId,
-      );
-      if (
-        confirmed.generation !== runtime.generation
-        || confirmed.nodeId !== runtime.nodeId
-        || confirmedOrigin !== origin
-      ) {
-        throw new Error(
-          "Provider diagnostics generation changed during transfer.",
-        );
-      }
-      return diagnostics;
-    } catch (error) {
-      try {
-        options.onError?.(new Error(
-          "Provider diagnostics transport failed.",
-          { cause: error },
-        ));
-      } catch {
-        // Operator diagnostics cannot affect the fixed public failure.
-      }
-      throw new PlatformError(
-        503,
-        "PROVIDER_DIAGNOSTICS_UNAVAILABLE",
-        "The exact provider generation could not produce bounded diagnostics.",
-        1,
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const requestProviderJobsControl = async (
+  const requestProviderControlJson = async <T>(
     project: ProjectRow,
     release: ReleaseRow,
     requestOptions: {
-      kind: "snapshot" | "mutation";
       path: string;
       search?: Readonly<Record<string, string>>;
       body?: string;
+      mediaType: string;
+      maximumBytes: number;
+      label: string;
+      unavailableCode: string;
+      unavailableMessage: string;
+      parse(payload: unknown, runtime: { generation: number; nodeId: string }): T;
     },
-  ): Promise<PlatformJobSnapshot | PlatformJobMutation> => {
-    if (!providerPlacement) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
-    const maximum = requestOptions.kind === "snapshot"
-      ? 512 * 1024
-      : 64 * 1024;
+  ): Promise<T> => {
+    const placement = requireProviderPlacement();
     const encodedBody = requestOptions.body === undefined
       ? undefined
       : new TextEncoder().encode(requestOptions.body);
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
-      Math.min(5_000, providerPlacement.activationTimeoutMs),
+      Math.min(5_000, placement.activationTimeoutMs),
     );
     let runtime!: { generation: number; nodeId: string };
     let origin!: string;
@@ -4576,13 +4428,9 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
         signal: controller.signal,
         ...(encodedBody ? { body: encodedBody } : {}),
         headers: {
-          accept: DEPLOYMENT_PROVIDER_JOBS_MEDIA_TYPE,
+          accept: requestOptions.mediaType,
           "accept-encoding": "identity",
-          authorization: `Bearer ${providerControlToken(
-            masterKey,
-            project.id,
-            runtime.generation,
-          )}`,
+          authorization: `Bearer ${providerControlToken(masterKey, project.id, runtime.generation)}`,
           ...(encodedBody
             ? {
                 "content-length": String(encodedBody.byteLength),
@@ -4591,86 +4439,118 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
             : {}),
         },
       });
-      if (
-        response.status !== 200
-        || response.redirected
-        || response.url !== controlUrl.href
-      ) {
+      if (response.status !== 200 || response.redirected || response.url !== controlUrl.href) {
         await response.body?.cancel();
-        throw new Error(`Provider job control returned status ${response.status}.`);
+        throw new Error(`${requestOptions.label} returned status ${response.status}.`);
       }
       const contentLength = response.headers.get("content-length");
       if (
-        response.headers.get("content-type") !== DEPLOYMENT_PROVIDER_JOBS_MEDIA_TYPE
+        response.headers.get("content-type") !== requestOptions.mediaType
         || response.headers.has("content-encoding")
         || !contentLength
         || !/^[1-9][0-9]*$/u.test(contentLength)
       ) {
         await response.body?.cancel();
-        throw new Error("Provider job control response metadata is invalid.");
+        throw new Error(`${requestOptions.label} response metadata is invalid.`);
       }
       const expectedBytes = Number(contentLength);
       if (
         !Number.isSafeInteger(expectedBytes)
-        || expectedBytes > maximum
+        || expectedBytes > requestOptions.maximumBytes
         || response.headers.get("x-clank-release-id") !== release.id
-        || response.headers.get("x-clank-runtime-generation")
-          !== String(runtime.generation)
+        || response.headers.get("x-clank-runtime-generation") !== String(runtime.generation)
       ) {
         await response.body?.cancel();
-        throw new Error("Provider job control response identity is invalid.");
+        throw new Error(`${requestOptions.label} response identity is invalid.`);
       }
-      const bytes = await readBoundedResponseBytes(
-        response,
-        expectedBytes,
-        maximum,
-      );
-      const result = providerJobsControlPayload(
+      const bytes = await readBoundedResponseBytes(response, expectedBytes, requestOptions.maximumBytes);
+      const result = requestOptions.parse(
         JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-        requestOptions.kind,
-        {
-          projectId: project.id,
-          releaseId: release.id,
-          generation: runtime.generation,
-        },
+        runtime,
       );
       const currentProject = projectById(storage.internal, project.id);
       const currentRelease = releaseById(storage.internal, release.id);
       if (!currentProject || !currentRelease) {
-        throw new Error("Provider job control project state changed.");
+        throw new Error(`${requestOptions.label} project state changed.`);
       }
       const confirmed = exactProviderRuntime(currentProject, currentRelease);
-      const confirmedOrigin = exactProviderOrigin(
-        currentProject,
-        confirmed.nodeId,
-      );
+      const confirmedOrigin = exactProviderOrigin(currentProject, confirmed.nodeId);
       if (
         confirmed.generation !== runtime.generation
         || confirmed.nodeId !== runtime.nodeId
         || confirmedOrigin !== origin
       ) {
-        throw new Error("Provider job control generation changed during transfer.");
+        throw new Error(`${requestOptions.label} generation changed during transfer.`);
       }
       return result;
     } catch (error) {
       try {
-        options.onError?.(new Error(
-          "Provider job control transport failed.",
-          { cause: error },
-        ));
+        options.onError?.(new Error(`${requestOptions.label} transport failed.`, { cause: error }));
       } catch {
         // Operator diagnostics cannot affect the fixed public failure.
       }
       throw new PlatformError(
         503,
-        "PROVIDER_JOBS_UNAVAILABLE",
-        "The exact provider generation could not complete the job operation.",
+        requestOptions.unavailableCode,
+        requestOptions.unavailableMessage,
         1,
       );
     } finally {
       clearTimeout(timer);
     }
   };
+
+  const fetchProviderDiagnostics = (
+    project: ProjectRow,
+    release: ReleaseRow,
+    logLimit: number,
+  ): Promise<DockerDeploymentRuntimeDiagnostics> => requestProviderControlJson(project, release, {
+    path: deploymentProviderDiagnosticsPath(project.id),
+    search: { logs: String(logLimit) },
+    mediaType: DEPLOYMENT_PROVIDER_DIAGNOSTICS_MEDIA_TYPE,
+    maximumBytes: 512 * 1024,
+    label: "Provider diagnostics",
+    unavailableCode: "PROVIDER_DIAGNOSTICS_UNAVAILABLE",
+    unavailableMessage: "The exact provider generation could not produce bounded diagnostics.",
+    parse(payload, runtime) {
+      const diagnostics = providerDiagnostics(payload);
+      if (
+        diagnostics.projectId !== project.id
+        || diagnostics.releaseId !== release.id
+        || diagnostics.generation !== runtime.generation
+      ) {
+        throw new Error("Provider diagnostics payload identity is invalid.");
+      }
+      return diagnostics;
+    },
+  });
+
+  const requestProviderJobsControl = (
+    project: ProjectRow,
+    release: ReleaseRow,
+    requestOptions: {
+      kind: "snapshot" | "mutation";
+      path: string;
+      search?: Readonly<Record<string, string>>;
+      body?: string;
+    },
+  ): Promise<PlatformJobSnapshot | PlatformJobMutation> => requestProviderControlJson(project, release, {
+    path: requestOptions.path,
+    search: requestOptions.search,
+    body: requestOptions.body,
+    mediaType: DEPLOYMENT_PROVIDER_JOBS_MEDIA_TYPE,
+    maximumBytes: requestOptions.kind === "snapshot" ? 512 * 1024 : 64 * 1024,
+    label: "Provider job control",
+    unavailableCode: "PROVIDER_JOBS_UNAVAILABLE",
+    unavailableMessage: "The exact provider generation could not complete the job operation.",
+    parse(payload, runtime) {
+      return providerJobsControlPayload(payload, requestOptions.kind, {
+        projectId: project.id,
+        releaseId: release.id,
+        generation: runtime.generation,
+      });
+    },
+  });
 
   const fetchProviderJobs = async (
     project: ProjectRow,
@@ -5402,13 +5282,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
   ): Promise<void> => providerWriter(project.id, async () => {
     const current = providerWriterScope.getStore() ?? (() => {});
     current();
-    if (!providerPlacement || !deploymentCoordinator) {
-      throw new PlatformError(
-        409,
-        "PROVIDER_PLACEMENT_DISABLED",
-        "Provider placement is not enabled on this platform.",
-      );
-    }
+    requireProviderPlacement(true);
     if (project.activeGeneration === null) {
       throw new PlatformError(
         409,
@@ -8710,6 +8584,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
             } : null,
           },
           consolePath,
+          createBufferedResponse,
         );
       }
       if (url.pathname === "/api/device/start" && request.method === "POST") {
@@ -12305,6 +12180,34 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
           },
         });
       }
+      const refreshDomainRouting = async (
+        domainId: string,
+        hostname: string,
+        reportError = false,
+      ): Promise<string> => {
+        try {
+          const report = await inspectRouting(hostname);
+          storage.internal.transaction(() => {
+            requireCurrentProjectAuthority();
+            saveDomainRouting(storage.internal, domainId, report, {
+              nextCheckAt: nextDomainCheckAt(),
+            });
+          });
+          return report.status;
+        } catch (error) {
+          if (error instanceof PlatformError) throw error;
+          storage.internal.transaction(() => {
+            requireCurrentProjectAuthority();
+            saveDomainRoutingError(storage.internal, domainId, {
+              nextCheckAt: nextDomainCheckAt(),
+            });
+          });
+          if (reportError) {
+            try { options.onError?.(error); } catch { /* Operator reporting must not change the API result. */ }
+          }
+          return "error";
+        }
+      };
       if (operation === "domains" && request.method === "POST") {
         if (!ingress) throw new PlatformError(409, "INGRESS_DISABLED", "Managed ingress is not enabled.");
         if (!customDomainRoutingConfigured) {
@@ -12333,23 +12236,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
           ...(options.ingress?.resolveTxt ? { resolveTxt: options.ingress.resolveTxt } : {}),
         });
         const challenge = await authorizedDomains.begin(project.id, hostname);
-        try {
-          const report = await inspectRouting(challenge.hostname);
-          storage.internal.transaction(() => {
-            requireCurrentProjectAuthority();
-            saveDomainRouting(storage.internal, challenge.id, report, {
-              nextCheckAt: nextDomainCheckAt(),
-            });
-          });
-        } catch (error) {
-          if (error instanceof PlatformError) throw error;
-          storage.internal.transaction(() => {
-            requireCurrentProjectAuthority();
-            saveDomainRoutingError(storage.internal, challenge.id, {
-              nextCheckAt: nextDomainCheckAt(),
-            });
-          });
-        }
+        await refreshDomainRouting(challenge.id, challenge.hostname);
         audit(storage.internal, principal.userId, principal.tokenId, project.id, "domain.begin", {
           domainId: challenge.id,
           hostname: challenge.hostname,
@@ -12380,26 +12267,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
             throw error;
           }
         }
-        let routingStatus = "error";
-        try {
-          const report = await inspectRouting(challenge.hostname);
-          routingStatus = report.status;
-          storage.internal.transaction(() => {
-            requireCurrentProjectAuthority();
-            saveDomainRouting(storage.internal, challenge.id, report, {
-              nextCheckAt: nextDomainCheckAt(),
-            });
-          });
-        } catch (error) {
-          if (error instanceof PlatformError) throw error;
-          storage.internal.transaction(() => {
-            requireCurrentProjectAuthority();
-            saveDomainRoutingError(storage.internal, challenge.id, {
-              nextCheckAt: nextDomainCheckAt(),
-            });
-          });
-          try { options.onError?.(error); } catch { /* Operator reporting must not change the API result. */ }
-        }
+        const routingStatus = await refreshDomainRouting(challenge.id, challenge.hostname, true);
         audit(storage.internal, principal.userId, principal.tokenId, project.id, `domain.${domainMatch[2]}`, {
           domainId: challenge.id,
           hostname: challenge.hostname,
@@ -14002,6 +13870,7 @@ async function openPlatformDatabase(path: string, masterKey: Uint8Array,
     }
   }
   internal.exec("CREATE INDEX IF NOT EXISTS clank_platform_metrics_time ON clank_platform_metrics (bucket_started_at)");
+  ensurePlatformMetricsHourlyRollup(internal);
   const usageLedgerExists = Boolean(internal.prepare(
     "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'clank_platform_usage_monthly'",
   ).get());
@@ -15322,49 +15191,10 @@ function projectMetricRows(
       coalesce(max(request_count), 0) AS peak_requests,
       max(bucket_started_at) AS last_request_at,` :
         "bucket_started_at - (bucket_started_at % ?) AS point_at,"}
-      sum(request_count) AS request_count,
-      sum(error_count) AS error_count,
-      sum(status_2xx) AS status_2xx,
-      sum(status_3xx) AS status_3xx,
-      sum(status_4xx) AS status_4xx,
-      sum(status_5xx) AS status_5xx,
-      sum(duration_sum_ms) AS duration_sum_ms,
-      max(duration_max_ms) AS duration_max_ms,
-      sum(latency_le_50) AS latency_le_50,
-      sum(latency_le_100) AS latency_le_100,
-      sum(latency_le_250) AS latency_le_250,
-      sum(latency_le_500) AS latency_le_500,
-      sum(latency_le_1000) AS latency_le_1000,
-      sum(latency_le_2500) AS latency_le_2500,
-      sum(latency_le_5000) AS latency_le_5000,
-      sum(latency_inf) AS latency_inf,
-      sum(request_bytes) AS request_bytes,
-      sum(response_bytes) AS response_bytes,
-      sum(method_get) AS method_get,
-      sum(method_head) AS method_head,
-      sum(method_post) AS method_post,
-      sum(method_put) AS method_put,
-      sum(method_patch) AS method_patch,
-      sum(method_delete) AS method_delete,
-      sum(method_options) AS method_options,
-      sum(method_other) AS method_other
+      ${METRIC_AGG_SELECT}
     FROM clank_platform_metrics
     WHERE project_id = ? AND bucket_started_at >= ? AND bucket_started_at < ?
     ${summaryOnly ? "" : "GROUP BY point_at ORDER BY point_at"}`).all(intervalMs, projectId, start, end);
-}
-
-// Dashboards need one current-period aggregate, not chart points and a previous-period series.
-// Keep interval counts and minute extremes identical to the detailed metrics endpoint.
-function projectMetricSummary(internal: SQLiteInternal, projectId: string): Record<string, unknown> {
-  const range = metricRange("24h"), now = Date.now();
-  const rows = projectMetricRows(internal, projectId, range.intervalMs, now - range.durationMs, now + 1, true);
-  const row = rows[0]!;
-  return {
-    ...summarizeMetricRows(rows, range.durationMs),
-    activeIntervals: Number(row.active_intervals),
-    peakRequestsPerMinute: Number(row.peak_requests),
-    lastRequestAt: row.last_request_at == null ? null : Number(row.last_request_at),
-  };
 }
 
 function fillMetricPoints(
@@ -15849,32 +15679,7 @@ function platformAdminAnalytics(
   const start = now - range.durationMs;
   const rows = internal.prepare(`SELECT
       bucket_started_at - (bucket_started_at % ?) AS point_at,
-      sum(request_count) AS request_count,
-      sum(error_count) AS error_count,
-      sum(status_2xx) AS status_2xx,
-      sum(status_3xx) AS status_3xx,
-      sum(status_4xx) AS status_4xx,
-      sum(status_5xx) AS status_5xx,
-      sum(duration_sum_ms) AS duration_sum_ms,
-      max(duration_max_ms) AS duration_max_ms,
-      sum(latency_le_50) AS latency_le_50,
-      sum(latency_le_100) AS latency_le_100,
-      sum(latency_le_250) AS latency_le_250,
-      sum(latency_le_500) AS latency_le_500,
-      sum(latency_le_1000) AS latency_le_1000,
-      sum(latency_le_2500) AS latency_le_2500,
-      sum(latency_le_5000) AS latency_le_5000,
-      sum(latency_inf) AS latency_inf,
-      sum(request_bytes) AS request_bytes,
-      sum(response_bytes) AS response_bytes,
-      sum(method_get) AS method_get,
-      sum(method_head) AS method_head,
-      sum(method_post) AS method_post,
-      sum(method_put) AS method_put,
-      sum(method_patch) AS method_patch,
-      sum(method_delete) AS method_delete,
-      sum(method_options) AS method_options,
-      sum(method_other) AS method_other
+      ${METRIC_AGG_SELECT}
     FROM clank_platform_metrics
     WHERE bucket_started_at >= ?
     GROUP BY point_at ORDER BY point_at`).all(range.intervalMs, start);
@@ -17416,41 +17221,17 @@ function dashboardProjectUsage(internal: SQLiteInternal, projectIds: readonly st
     }
   }
   const now = Date.now();
-  for (const row of internal.prepare(`SELECT
-      project_id,
-      count(DISTINCT CASE WHEN request_count > 0 THEN
-        bucket_started_at - (bucket_started_at % ?) END) AS active_intervals,
-      coalesce(max(request_count), 0) AS peak_requests,
-      max(bucket_started_at) AS last_request_at,
-      sum(request_count) AS request_count,
-      sum(error_count) AS error_count,
-      sum(status_2xx) AS status_2xx,
-      sum(status_3xx) AS status_3xx,
-      sum(status_4xx) AS status_4xx,
-      sum(status_5xx) AS status_5xx,
-      sum(duration_sum_ms) AS duration_sum_ms,
-      max(duration_max_ms) AS duration_max_ms,
-      sum(latency_le_50) AS latency_le_50,
-      sum(latency_le_100) AS latency_le_100,
-      sum(latency_le_250) AS latency_le_250,
-      sum(latency_le_500) AS latency_le_500,
-      sum(latency_le_1000) AS latency_le_1000,
-      sum(latency_le_2500) AS latency_le_2500,
-      sum(latency_le_5000) AS latency_le_5000,
-      sum(latency_inf) AS latency_inf,
-      sum(request_bytes) AS request_bytes,
-      sum(response_bytes) AS response_bytes,
-      sum(method_get) AS method_get,
-      sum(method_head) AS method_head,
-      sum(method_post) AS method_post,
-      sum(method_put) AS method_put,
-      sum(method_patch) AS method_patch,
-      sum(method_delete) AS method_delete,
-      sum(method_options) AS method_options,
-      sum(method_other) AS method_other
-    FROM clank_platform_metrics
-    WHERE project_id IN (SELECT value FROM json_each(?)) AND bucket_started_at >= ? AND bucket_started_at < ?
-    GROUP BY project_id`).all(range.intervalMs, ids, now - range.durationMs, now + 1)) {
+  const start = now - range.durationMs;
+  const end = now + 1;
+  const HOUR_MS = 3_600_000;
+  const startRem = ((start % HOUR_MS) + HOUR_MS) % HOUR_MS;
+  const firstFullHour = startRem === 0 ? start : start - startRem + HOUR_MS;
+  const endRem = ((end % HOUR_MS) + HOUR_MS) % HOUR_MS;
+  const lastFullHour = end - endRem;
+  const metricRows = firstFullHour < lastFullHour
+    ? internal.prepare(DASHBOARD_METRICS_ROLLUP_SQL).all(ids, firstFullHour, lastFullHour, ids, start, firstFullHour, ids, lastFullHour, end)
+    : internal.prepare(DASHBOARD_METRICS_FALLBACK_SQL).all(range.intervalMs, ids, start, end);
+  for (const row of metricRows) {
     metrics.set(String(row.project_id), {
       ...summarizeMetricRows([row], range.durationMs),
       activeIntervals: Number(row.active_intervals),
@@ -17459,6 +17240,69 @@ function dashboardProjectUsage(internal: SQLiteInternal, projectIds: readonly st
     } as unknown as Record<string, number>);
   }
   return { domains, releases, activeReleases, metrics, emptyMetrics };
+}
+
+const METRIC_ADDITIVE_COLS = [
+  "request_count", "error_count", "status_2xx", "status_3xx", "status_4xx", "status_5xx",
+  "duration_sum_ms", "latency_le_50", "latency_le_100", "latency_le_250", "latency_le_500",
+  "latency_le_1000", "latency_le_2500", "latency_le_5000", "latency_inf",
+  "request_bytes", "response_bytes",
+  "method_get", "method_head", "method_post", "method_put",
+  "method_patch", "method_delete", "method_options", "method_other",
+] as const;
+const METRIC_ALL_COLS = [...METRIC_ADDITIVE_COLS, "duration_max_ms"] as const;
+const METRIC_AGG_SELECT = [
+  ...METRIC_ADDITIVE_COLS.map((c) => `sum(${c}) AS ${c}`),
+  "max(duration_max_ms) AS duration_max_ms",
+].join(", ");
+const METRIC_QUARTER_SUMS = [
+  "sum(CASE WHEN (bucket_started_at % 3600000) < 900000 THEN request_count ELSE 0 END)",
+  "sum(CASE WHEN (bucket_started_at % 3600000) >= 900000 AND (bucket_started_at % 3600000) < 1800000 THEN request_count ELSE 0 END)",
+  "sum(CASE WHEN (bucket_started_at % 3600000) >= 1800000 AND (bucket_started_at % 3600000) < 2700000 THEN request_count ELSE 0 END)",
+  "sum(CASE WHEN (bucket_started_at % 3600000) >= 2700000 THEN request_count ELSE 0 END)",
+].join(", ");
+const BOUNDARY_ACTIVE_SQL = [
+  "max(CASE WHEN request_count > 0 AND (bucket_started_at % 3600000) < 900000 THEN 1 ELSE 0 END)",
+  "max(CASE WHEN request_count > 0 AND (bucket_started_at % 3600000) >= 900000 AND (bucket_started_at % 3600000) < 1800000 THEN 1 ELSE 0 END)",
+  "max(CASE WHEN request_count > 0 AND (bucket_started_at % 3600000) >= 1800000 AND (bucket_started_at % 3600000) < 2700000 THEN 1 ELSE 0 END)",
+  "max(CASE WHEN request_count > 0 AND (bucket_started_at % 3600000) >= 2700000 THEN 1 ELSE 0 END)",
+].join(" + ");
+const BOUNDARY_BRANCH_SQL = `SELECT project_id, (${BOUNDARY_ACTIVE_SQL}) AS active_intervals, coalesce(max(request_count), 0) AS peak_requests, max(bucket_started_at) AS last_request_at, ${METRIC_AGG_SELECT} FROM clank_platform_metrics WHERE project_id IN (SELECT value FROM json_each(?)) AND bucket_started_at >= ? AND bucket_started_at < ? GROUP BY project_id`;
+const DASHBOARD_METRICS_ROLLUP_SQL = `SELECT project_id, sum(active_intervals) AS active_intervals, coalesce(max(peak_requests), 0) AS peak_requests, max(last_request_at) AS last_request_at, ${METRIC_AGG_SELECT} FROM (SELECT project_id, sum((q0_req > 0) + (q1_req > 0) + (q2_req > 0) + (q3_req > 0)) AS active_intervals, coalesce(max(peak_requests), 0) AS peak_requests, max(last_request_at) AS last_request_at, ${METRIC_AGG_SELECT} FROM clank_platform_metrics_hourly WHERE project_id IN (SELECT value FROM json_each(?)) AND hour_started_at >= ? AND hour_started_at < ? GROUP BY project_id UNION ALL ${BOUNDARY_BRANCH_SQL} UNION ALL ${BOUNDARY_BRANCH_SQL}) GROUP BY project_id`;
+const DASHBOARD_METRICS_FALLBACK_SQL = `SELECT project_id, count(DISTINCT CASE WHEN request_count > 0 THEN bucket_started_at - (bucket_started_at % ?) END) AS active_intervals, coalesce(max(request_count), 0) AS peak_requests, max(bucket_started_at) AS last_request_at, ${METRIC_AGG_SELECT} FROM clank_platform_metrics WHERE project_id IN (SELECT value FROM json_each(?)) AND bucket_started_at >= ? AND bucket_started_at < ? GROUP BY project_id`;
+
+function ensurePlatformMetricsHourlyRollup(internal: SQLiteInternal): void {
+  const triggerCount = Number(internal.prepare(
+    "SELECT count(*) AS count FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'clank_platform_metrics' AND name LIKE 'clank_platform_metrics_hourly_%'",
+  ).get()?.count ?? 0);
+  if (triggerCount === 4) return;
+  const cols = METRIC_ALL_COLS.join(",");
+  const colDefs = METRIC_ALL_COLS.map((c) => `${c} ${c.startsWith("duration_") ? "REAL" : "INTEGER"} NOT NULL DEFAULT 0`).join(", ");
+  const rebuildHour = (pid: string, hour: string) =>
+    `DELETE FROM clank_platform_metrics_hourly WHERE project_id = ${pid} AND hour_started_at = ${hour}; INSERT INTO clank_platform_metrics_hourly (project_id,hour_started_at,q0_req,q1_req,q2_req,q3_req,peak_requests,last_request_at,${cols}) SELECT project_id, ${hour}, ${METRIC_QUARTER_SUMS}, coalesce(max(request_count), 0), max(bucket_started_at), ${METRIC_AGG_SELECT} FROM clank_platform_metrics WHERE project_id = ${pid} AND bucket_started_at >= ${hour} AND bucket_started_at < (${hour} + 3600000) GROUP BY project_id;`;
+  internal.exec(`CREATE TABLE IF NOT EXISTS clank_platform_metrics_hourly (project_id TEXT NOT NULL REFERENCES clank_platform_projects(id) ON DELETE CASCADE, hour_started_at INTEGER NOT NULL, q0_req INTEGER NOT NULL DEFAULT 0, q1_req INTEGER NOT NULL DEFAULT 0, q2_req INTEGER NOT NULL DEFAULT 0, q3_req INTEGER NOT NULL DEFAULT 0, peak_requests INTEGER NOT NULL DEFAULT 0, last_request_at INTEGER NOT NULL, ${colDefs}, PRIMARY KEY (project_id, hour_started_at)) WITHOUT ROWID`);
+  internal.exec(`DELETE FROM clank_platform_metrics_hourly; INSERT INTO clank_platform_metrics_hourly (project_id,hour_started_at,q0_req,q1_req,q2_req,q3_req,peak_requests,last_request_at,${cols}) SELECT project_id, bucket_started_at - (bucket_started_at % 3600000), ${METRIC_QUARTER_SUMS}, coalesce(max(request_count), 0), max(bucket_started_at), ${METRIC_AGG_SELECT} FROM clank_platform_metrics GROUP BY project_id, bucket_started_at - (bucket_started_at % 3600000);`);
+  const insertUpdateSet = [...METRIC_ADDITIVE_COLS.map((c) => `${c}=${c}+excluded.${c}`), "duration_max_ms=max(duration_max_ms,excluded.duration_max_ms)"].join(",");
+  const fastUpdateSet = [...METRIC_ADDITIVE_COLS.map((c) => `${c}=${c}+NEW.${c}-OLD.${c}`), "duration_max_ms=max(duration_max_ms,NEW.duration_max_ms)"].join(",");
+  const fastCond = "NEW.project_id = OLD.project_id AND NEW.bucket_started_at = OLD.bucket_started_at AND NEW.request_count >= OLD.request_count AND NEW.duration_max_ms >= OLD.duration_max_ms";
+  const qExpr = (val: string) => [
+    `CASE WHEN (NEW.bucket_started_at % 3600000) < 900000 THEN ${val} ELSE 0 END`,
+    `CASE WHEN (NEW.bucket_started_at % 3600000) >= 900000 AND (NEW.bucket_started_at % 3600000) < 1800000 THEN ${val} ELSE 0 END`,
+    `CASE WHEN (NEW.bucket_started_at % 3600000) >= 1800000 AND (NEW.bucket_started_at % 3600000) < 2700000 THEN ${val} ELSE 0 END`,
+    `CASE WHEN (NEW.bucket_started_at % 3600000) >= 2700000 THEN ${val} ELSE 0 END`,
+  ];
+  internal.exec(`CREATE TRIGGER IF NOT EXISTS clank_platform_metrics_hourly_ai AFTER INSERT ON clank_platform_metrics BEGIN
+    INSERT INTO clank_platform_metrics_hourly (project_id,hour_started_at,q0_req,q1_req,q2_req,q3_req,peak_requests,last_request_at,${cols})
+    VALUES (NEW.project_id, NEW.bucket_started_at - (NEW.bucket_started_at % 3600000), ${qExpr("NEW.request_count").join(",")}, NEW.request_count, NEW.bucket_started_at, ${METRIC_ALL_COLS.map((c) => `NEW.${c}`).join(",")})
+    ON CONFLICT(project_id, hour_started_at) DO UPDATE SET q0_req=q0_req+excluded.q0_req,q1_req=q1_req+excluded.q1_req,q2_req=q2_req+excluded.q2_req,q3_req=q3_req+excluded.q3_req,peak_requests=max(peak_requests,excluded.peak_requests),last_request_at=max(last_request_at,excluded.last_request_at),${insertUpdateSet};
+  END`);
+  const qDelta = qExpr("NEW.request_count - OLD.request_count");
+  internal.exec(`CREATE TRIGGER IF NOT EXISTS clank_platform_metrics_hourly_au_fast AFTER UPDATE ON clank_platform_metrics WHEN ${fastCond} BEGIN
+    UPDATE clank_platform_metrics_hourly SET q0_req=q0_req+${qDelta[0]},q1_req=q1_req+${qDelta[1]},q2_req=q2_req+${qDelta[2]},q3_req=q3_req+${qDelta[3]},peak_requests=max(peak_requests,NEW.request_count),${fastUpdateSet}
+    WHERE project_id = NEW.project_id AND hour_started_at = NEW.bucket_started_at - (NEW.bucket_started_at % 3600000);
+  END`);
+  internal.exec(`CREATE TRIGGER IF NOT EXISTS clank_platform_metrics_hourly_au_slow AFTER UPDATE ON clank_platform_metrics WHEN NOT (${fastCond}) BEGIN ${rebuildHour("OLD.project_id", "OLD.bucket_started_at - (OLD.bucket_started_at % 3600000)")} ${rebuildHour("NEW.project_id", "NEW.bucket_started_at - (NEW.bucket_started_at % 3600000)")} END`);
+  internal.exec(`CREATE TRIGGER IF NOT EXISTS clank_platform_metrics_hourly_ad AFTER DELETE ON clank_platform_metrics BEGIN ${rebuildHour("OLD.project_id", "OLD.bucket_started_at - (OLD.bucket_started_at % 3600000)")} END`);
 }
 
 function dashboardPayload(
@@ -17828,13 +17672,7 @@ function workspaceAuditEvents(
   before: number | null,
   organizationId: string | null,
 ): { events: Record<string, unknown>[]; nextBefore: number | null } {
-  let rows: Record<string, unknown>[];
-  if (principal.projectId) {
-    accessibleProject(internal, principal.projectId, principal, "audit");
-    rows = internal.prepare(`SELECT a.id, a.organization_id, a.project_id, a.action, a.metadata,
-      a.created_at, a.actor_user_id, a.actor_token_id, u.email AS actor_email,
-        NULL AS reader_role,
-        o.name AS organization_name, o.slug AS organization_slug,
+  const auditProjectSelect = `o.name AS organization_name, o.slug AS organization_slug,
         p.id AS live_project_id,
         COALESCE(p.name, (
           SELECT json_extract(history.metadata, '$.name')
@@ -17849,7 +17687,14 @@ function workspaceAuditEvents(
           WHERE history.project_id = a.project_id
             AND json_type(history.metadata, '$.slug') = 'text'
           ORDER BY history.id DESC LIMIT 1
-        )) AS project_slug
+        )) AS project_slug`;
+  let rows: Record<string, unknown>[];
+  if (principal.projectId) {
+    accessibleProject(internal, principal.projectId, principal, "audit");
+    rows = internal.prepare(`SELECT a.id, a.organization_id, a.project_id, a.action, a.metadata,
+      a.created_at, a.actor_user_id, a.actor_token_id, u.email AS actor_email,
+        NULL AS reader_role,
+        ${auditProjectSelect}
       FROM clank_platform_audit a
       LEFT JOIN clank_auth_users u ON u.id = a.actor_user_id
       LEFT JOIN clank_platform_organizations o ON o.id = a.organization_id
@@ -17866,22 +17711,7 @@ function workspaceAuditEvents(
     rows = internal.prepare(`SELECT a.id, a.organization_id, a.project_id, a.action, a.metadata,
       a.created_at, a.actor_user_id, a.actor_token_id, u.email AS actor_email,
         m.role AS reader_role,
-        o.name AS organization_name, o.slug AS organization_slug,
-        p.id AS live_project_id,
-        COALESCE(p.name, (
-          SELECT json_extract(history.metadata, '$.name')
-          FROM clank_platform_audit history
-          WHERE history.project_id = a.project_id
-            AND json_type(history.metadata, '$.name') = 'text'
-          ORDER BY history.id DESC LIMIT 1
-        )) AS project_name,
-        COALESCE(p.slug, (
-          SELECT json_extract(history.metadata, '$.slug')
-          FROM clank_platform_audit history
-          WHERE history.project_id = a.project_id
-            AND json_type(history.metadata, '$.slug') = 'text'
-          ORDER BY history.id DESC LIMIT 1
-        )) AS project_slug
+        ${auditProjectSelect}
       FROM clank_platform_audit a
       JOIN clank_platform_memberships m
         ON m.organization_id = a.organization_id AND m.user_id = ?

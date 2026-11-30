@@ -24,6 +24,13 @@ export interface LocalSearchIndex {
   readonly size: number;
 }
 const normalize = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+const NEEDS_JSON_ESCAPE = /[\x00-\x1f"\\\x80-\uffff]/;
+function documentJsonBytes(document: SearchDocument): number {
+  if (!NEEDS_JSON_ESCAPE.test(document.id) && !NEEDS_JSON_ESCAPE.test(document.title) && !NEEDS_JSON_ESCAPE.test(document.body)) {
+    return 29 + document.id.length + document.title.length + document.body.length;
+  }
+  return utf8ByteLength(JSON.stringify(document));
+}
 const utf8ByteLength = typeof (globalThis as { Buffer?: { byteLength(value: string, encoding?: string): number } }).Buffer?.byteLength === "function"
   ? (value: string) => (globalThis as unknown as { Buffer: { byteLength(value: string, encoding?: string): number } }).Buffer.byteLength(value, "utf8")
   : (value: string) => encoder.encode(value).length;
@@ -117,7 +124,7 @@ export function createLocalSearchIndex(options: LocalSearchOptions = {}): LocalS
   const prepare = (input: SearchDocument) => {
     if (!input || typeof input.id !== "string" || !input.id || input.id.length > 200 || typeof input.title !== "string" || !input.title.trim() || input.title.length > 300 || typeof input.body !== "string" || input.body.length > 32768) throw new TypeError("A search document needs an ID, title, and bounded body.");
     const document = { id: input.id, title: input.title, body: input.body };
-    const size = utf8ByteLength(JSON.stringify(document));
+    const size = documentJsonBytes(document);
     const terms = new Map<string, Frequency>();
     let allAscii = indexFieldTerms(document.title, true, terms);
     if (!allAscii) {
@@ -171,6 +178,101 @@ export function createLocalSearchIndex(options: LocalSearchOptions = {}): LocalS
     if (at < end) parts.push({ text: text.slice(at, end), match: false });
     if (end < text.length) parts.push({ text: "…", match: false }); return parts;
   };
+  const expandTerm = (term: string, allowPrefix: boolean, state: { truncated: boolean }): string[] => {
+    const expansions = [term];
+    if (allowPrefix) {
+      vocabulary ??= [...inverted.keys()].sort();
+      let low = 0, high = vocabulary.length;
+      while (low < high) { const middle = (low + high) >>> 1; if (vocabulary[middle]! < term) low = middle + 1; else high = middle; }
+      for (let at = low; at < vocabulary.length && vocabulary[at]!.startsWith(term); at++) {
+        const known = vocabulary[at]!;
+        if (known !== term) { if (expansions.length >= 50) { state.truncated = true; break; } expansions.push(known); }
+      }
+    }
+    return expansions;
+  };
+  const searchMultiTerm = (
+    terms: readonly string[],
+    mode: string,
+    field: string,
+    allowPrefix: boolean,
+    scope: Set<string> | undefined,
+    matched: Set<string>,
+    state: { truncated: boolean },
+  ): Map<string, number> | undefined => {
+    type PostingStep = { postings: Map<string, Frequency>; rarity: number; scale: number };
+    const docCountPlus1 = documents.size + 1;
+    const steps: Array<{ active: PostingStep[]; est: number }> = [];
+    for (let position = 0; position < terms.length; position++) {
+      const term = terms[position]!;
+      const expansions = expandTerm(term, allowPrefix && position === terms.length - 1, state);
+      const active: PostingStep[] = [];
+      let est = 0;
+      for (let e = 0; e < expansions.length; e++) {
+        const expanded = expansions[e]!;
+        matched.add(expanded);
+        const postings = inverted.get(expanded);
+        if (!postings) continue;
+        est += postings.size;
+        active.push({ postings, rarity: 1 + Math.log(docCountPlus1 / (postings.size + 1)), scale: expanded === term ? 1 : 0.7 });
+      }
+      if (mode === "all" && est === 0) return undefined;
+      steps.push({ active, est });
+    }
+    if (mode === "all") steps.sort((a, b) => a.est - b.est);
+    let candidates: Map<string, number> | undefined;
+    for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+      const { active, est } = steps[sIdx]!;
+      if (!candidates) {
+        const matches = new Map<string, number>();
+        for (let p = 0; p < active.length; p++) {
+          const { postings, rarity, scale } = active[p]!;
+          for (const [id, frequency] of postings) {
+            const value = weight(frequency, field);
+            if (value > 0 && (!scope || scope.has(id))) matches.set(id, (matches.get(id) ?? 0) + rarity * (1 + Math.log(value)) * scale);
+          }
+        }
+        candidates = matches;
+      } else if (mode === "any") {
+        for (let p = 0; p < active.length; p++) {
+          const { postings, rarity, scale } = active[p]!;
+          for (const [id, frequency] of postings) {
+            const value = weight(frequency, field);
+            if (value > 0 && (!scope || scope.has(id))) candidates.set(id, (candidates.get(id) ?? 0) + rarity * (1 + Math.log(value)) * scale);
+          }
+        }
+      } else if (candidates.size * active.length < est) {
+        for (const [id, score] of candidates) {
+          let add = 0, hit = false;
+          for (let p = 0; p < active.length; p++) {
+            const entry = active[p]!;
+            const frequency = entry.postings.get(id);
+            if (frequency !== undefined) {
+              const value = weight(frequency, field);
+              if (value > 0) { add += entry.rarity * (1 + Math.log(value)) * entry.scale; hit = true; }
+            }
+          }
+          if (hit) candidates.set(id, score + add); else candidates.delete(id);
+        }
+      } else {
+        const matches = new Map<string, number>();
+        for (let p = 0; p < active.length; p++) {
+          const { postings, rarity, scale } = active[p]!;
+          for (const [id, frequency] of postings) {
+            if (!candidates.has(id)) continue;
+            const value = weight(frequency, field);
+            if (value > 0) matches.set(id, (matches.get(id) ?? 0) + rarity * (1 + Math.log(value)) * scale);
+          }
+        }
+        for (const [id, score] of candidates) {
+          const add = matches.get(id);
+          if (add !== undefined) candidates.set(id, score + add); else candidates.delete(id);
+        }
+      }
+      if (!candidates.size && mode === "all") break;
+    }
+    return candidates;
+  };
   const index: LocalSearchIndex = {
     upsert, remove, get size() { return documents.size; },
     get(id) { return documents.get(id)?.document; },
@@ -205,47 +307,48 @@ export function createLocalSearchIndex(options: LocalSearchOptions = {}): LocalS
       const offset = settings.offset ?? 0, limit = settings.limit ?? 20;
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > maximum || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("Invalid search page.");
       const mode = settings.mode ?? "all", field = settings.field ?? "all", sort = settings.sort ?? "relevance";
-      if (!["all", "any"].includes(mode) || !["all", "title", "body"].includes(field) || !["relevance", "title", "id"].includes(sort)
-        || (settings.prefix !== undefined && typeof settings.prefix !== "boolean") || (settings.phrase !== undefined && typeof settings.phrase !== "boolean")) throw new TypeError("Invalid local search settings.");
+      if ((mode !== "all" && mode !== "any") || (field !== "all" && field !== "title" && field !== "body")
+        || (sort !== "relevance" && sort !== "title" && sort !== "id")
+        || (settings.prefix !== undefined && typeof settings.prefix !== "boolean")
+        || (settings.phrase !== undefined && typeof settings.phrase !== "boolean")) throw new TypeError("Invalid local search settings.");
       if (settings.ids !== undefined && (!Array.isArray(settings.ids) || settings.ids.length > maximum || settings.ids.some(id => typeof id !== "string" || !id || id.length > 200))) throw new TypeError("Invalid search ID scope.");
       if (settings.exclude !== undefined && (typeof settings.exclude !== "string" || settings.exclude.length > 200)) throw new TypeError("Invalid search exclusions.");
-      const excluded = [...new Set(tokens(settings.exclude ?? "").map(token => token.term))];
+      const excluded = settings.exclude ? [...new Set(tokens(settings.exclude).map(token => token.term))] : [];
       if (excluded.length > 12) throw new TypeError("Exclude at most 12 distinct terms.");
       const scope = settings.ids === undefined ? undefined : new Set(settings.ids);
       if (!terms.length || scope?.size === 0) return { hits: [], total: 0, truncated: false };
-      let candidates: Map<string, number> | undefined, truncated = false;
+      let candidates: Map<string, number> | undefined;
+      const state = { truncated: false };
       const matched = new Set<string>();
-      for (let position = 0; position < terms.length; position++) {
-        const term = terms[position]!, expansions = [term];
-        if (settings.prefix !== false && !settings.phrase && position === terms.length - 1) {
-          vocabulary ??= [...inverted.keys()].sort();
-          let low = 0, high = vocabulary.length;
-          while (low < high) { const middle = (low + high) >>> 1; if (vocabulary[middle]! < term) low = middle + 1; else high = middle; }
-          for (let at = low; at < vocabulary.length && vocabulary[at]!.startsWith(term); at++) {
-            const known = vocabulary[at]!;
-            if (known !== term) { if (expansions.length >= 50) { truncated = true; break; } expansions.push(known); }
-          }
-        }
+      const allowPrefix = settings.prefix !== false && !settings.phrase;
+      if (terms.length === 1) {
+        const term = terms[0]!;
+        const expansions = expandTerm(term, allowPrefix, state);
         const matches = new Map<string, number>();
-        for (const expanded of expansions) {
+        const docCountPlus1 = documents.size + 1;
+        for (let e = 0; e < expansions.length; e++) {
+          const expanded = expansions[e]!;
           matched.add(expanded); const postings = inverted.get(expanded); if (!postings) continue;
-          const rarity = 1 + Math.log((documents.size + 1) / (postings.size + 1));
+          const rarity = 1 + Math.log(docCountPlus1 / (postings.size + 1)), scale = expanded === term ? 1 : 0.7;
           for (const [id, frequency] of postings) {
             const value = weight(frequency, field);
-            if (value > 0 && (!scope || scope.has(id))) matches.set(id, (matches.get(id) ?? 0) + rarity * (1 + Math.log(value)) * (expanded === term ? 1 : 0.7));
+            if (value > 0 && (!scope || scope.has(id))) matches.set(id, (matches.get(id) ?? 0) + rarity * (1 + Math.log(value)) * scale);
           }
         }
-        if (!candidates) candidates = matches;
-        else if (mode === "any") for (const [id, score] of matches) candidates.set(id, (candidates.get(id) ?? 0) + score);
-        else for (const [id, score] of candidates) { if (matches.has(id)) candidates.set(id, score + matches.get(id)!); else candidates.delete(id); }
-        if (!candidates.size && mode === "all") break;
+        candidates = matches;
+      } else {
+        candidates = searchMultiTerm(terms, mode, field, allowPrefix, scope, matched, state);
+        if (!candidates) return { hits: [], total: 0, truncated: state.truncated };
       }
+      const truncated = state.truncated;
       const phrase = settings.phrase ? tokens(query).map(token => token.term).join(" ") : undefined;
-      for (const [id] of candidates ?? []) {
-        const entry = documents.get(id)!;
-        if (excluded.some(term => { const frequency = entry.terms.get(term); return frequency && weight(frequency, field) > 0; })) { candidates!.delete(id); continue; }
-        if (phrase !== undefined && !(field === "all" ? [entry.document.title, entry.document.body] : [entry.document[field as "title" | "body"]])
-          .some(text => (` ${tokens(text).map(token => token.term).join(" ")} `).includes(` ${phrase} `))) candidates!.delete(id);
+      if (excluded.length > 0 || phrase !== undefined) {
+        for (const [id] of candidates ?? []) {
+          const entry = documents.get(id)!;
+          if (excluded.length > 0 && excluded.some(term => { const frequency = entry.terms.get(term); return frequency && weight(frequency, field) > 0; })) { candidates!.delete(id); continue; }
+          if (phrase !== undefined && !(field === "all" ? [entry.document.title, entry.document.body] : [entry.document[field as "title" | "body"]])
+            .some(text => (` ${tokens(text).map(token => token.term).join(" ")} `).includes(` ${phrase} `))) candidates!.delete(id);
+        }
       }
       const titles = sort === "title" ? new Map([...(candidates ?? [])].map(([id]) => [id, normalize(documents.get(id)!.document.title)])) : undefined;
       const ranked = [...(candidates ?? [])].sort((a, b) => {

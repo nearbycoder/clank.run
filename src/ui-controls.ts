@@ -2,9 +2,13 @@ import { computed, effect, signal, type Cleanup, type Computed } from "./core.ts
 import {
   createChangeDetails,
   createControllableState,
+  createPartPresence,
   createUiManifest,
   isEventCanceled,
+  readUiBoolean as readBoolean,
+  requireUiId as requireId,
   resolveDirection,
+  uiAgentProps as agentProps,
   type ChangeDetails,
 } from "./ui-foundation.ts";
 import { useDirection } from "./ui-composition.ts";
@@ -1776,30 +1780,7 @@ export interface AgentPartOptions {
   agentDescription?: string;
 }
 
-function createPartPresence(name: string): {
-  present: Computed<boolean>;
-  register(): (element?: Element) => Cleanup;
-} {
-  const registrations = signal(0, { name });
-  const present = computed(() => registrations.value > 0, { name: `${name}.present` });
-  return {
-    present,
-    register() {
-      registrations.value = registrations.peek() + 1;
-      let reservationAvailable = true;
-      return () => {
-        if (reservationAvailable) reservationAvailable = false;
-        else registrations.value = registrations.peek() + 1;
-        let active = true;
-        return () => {
-          if (!active) return;
-          active = false;
-          registrations.value = Math.max(0, registrations.peek() - 1);
-        };
-      };
-    },
-  };
-}
+
 
 function fieldFlag(field: FieldController<any> | undefined, key: "disabled" | "readOnly" | "required"): boolean {
   return field?.[key].value ?? false;
@@ -1895,20 +1876,8 @@ function booleanState(input: UiReadable<boolean> | undefined, name: string): Com
   return computed(() => readBoolean(input), { name });
 }
 
-function readBoolean(input: UiReadable<boolean> | undefined): boolean {
-  return typeof input === "function" ? Boolean(input()) : Boolean(input);
-}
-
 function readValue<T>(input: UiReadable<T>): T {
   return typeof input === "function" ? (input as () => T)() : input;
-}
-
-function requireId(value: string, kind: string): string {
-  const id = value.trim();
-  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) {
-    throw new TypeError(`${kind} id must start with a letter and contain only letters, numbers, _, ., :, or -.`);
-  }
-  return id;
 }
 
 function checkboxState(value: CheckboxState): CheckboxState {
@@ -2105,14 +2074,6 @@ function nonNegativeNumber(value: number, label: string): number {
 function clampNumber(value: number, min: number, max: number, label: string): number {
   if (!Number.isFinite(value)) throw new TypeError(`${label} must be a finite number.`);
   return Math.min(max, Math.max(min, value));
-}
-
-function agentProps(options: AgentPartOptions): Record<string, unknown> {
-  return {
-    ...(options.agentId ? { agentId: options.agentId } : {}),
-    ...(options.agentLabel ? { agentLabel: options.agentLabel } : {}),
-    ...(options.agentDescription ? { agentDescription: options.agentDescription } : {}),
-  };
 }
 
 function controlManifest(

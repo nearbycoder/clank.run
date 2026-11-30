@@ -14,6 +14,10 @@ import { createProjectIncidentClient } from "./project-incidents.ts";
 
 const CONTROL_PLANE_THEME = getClankTheme("clank")!;
 const CONTROL_PLANE_THEME_CSS = createClankThemeStylesheet([CONTROL_PLANE_THEME]);
+const CONSOLE_HEAD_PREFIX = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" href="/brand/clank-mark-32.png" type="image/png" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">\n<meta name="theme-color" content="${CONTROL_PLANE_THEME.tokens.canvas}"><title>`;
+let cachedConsoleStyle: string | undefined;
+let cachedConsoleDialogs: string | undefined;
+let cachedConsoleScriptTail: string | undefined;
 
 export interface PlatformConsoleContext {
   platformRole: string | null;
@@ -52,6 +56,7 @@ export function platformConsolePage(
   bootstrapSignup: boolean,
   context: PlatformConsoleContext = { platformRole: null, billingEnabled: false, impersonation: null },
   initialPath = "/",
+  makeResponse?: (body: string, init: ResponseInit) => Response,
 ): Response {
   const nonce = randomNonce(18);
   const authenticated = Boolean(auth.user);
@@ -110,9 +115,7 @@ export function platformConsolePage(
     signupAllowed,
     bootstrapSignup,
   }).replaceAll("<", "\\u003c");
-  const body = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" href="/brand/clank-mark-32.png" type="image/png" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
-<meta name="theme-color" content="${CONTROL_PLANE_THEME.tokens.canvas}"><title>${pageTitle}</title><style>
+  const styleBlock = cachedConsoleStyle ??= `</title><style>
 :root{color-scheme:dark;--bg:#080b12;--panel:#10151f;--panel-2:#151b27;--line:#252d3b;--line-2:#313b4d;--text:#f4f6fb;--muted:#929cad;--faint:#697386;--lime:#c7f36a;--lime-2:#9fce43;--purple:#9c86ff;--cyan:#70d7e7;--red:#ff7d8d;--amber:#f4be5b;--radius:16px;--shadow:0 20px 70px rgba(0,0,0,.28)}
 *{box-sizing:border-box}html{min-height:100%}body{margin:0;min-height:100vh;background:radial-gradient(circle at 82% -10%,rgba(105,76,220,.16),transparent 29%),var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input,select{font:inherit}button{color:inherit}a{color:inherit}[hidden]{display:none!important}
 .noise{position:fixed;inset:0;pointer-events:none;opacity:.035;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
@@ -289,7 +292,8 @@ select option{background-color:#14171c;color:var(--text)}
   <symbol id="ui-icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></symbol>
   <symbol id="ui-icon-external" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-9 9"></path><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></symbol>
   <symbol id="ui-icon-sign-out" viewBox="0 0 24 24"><path d="M10 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h4M14 8l4 4-4 4M9 12h9"></path></symbol>
-</defs></svg>
+</defs></svg>`;
+  const bodyHead = `${CONSOLE_HEAD_PREFIX}${pageTitle}${styleBlock}
 <section class="auth-layout" id="auth-view"${authenticated ? " hidden" : ""}>
   <div class="auth-hero"><div class="brand"><img class="brand-mark" src="/brand/clank-mark-64.png" width="22" height="22" alt="">Clank</div>
     <div class="hero-copy"><p class="eyebrow">Open-source application platform</p><h1>Build it.<br><span>Ship with control.</span></h1><p>One straightforward control plane for deterministic releases, isolated data, live traffic, and customer domains.</p></div>
@@ -374,8 +378,8 @@ select option{background-color:#14171c;color:var(--text)}
         <article class="panel section-gap"><div class="panel-head"><h2>Pending invitations</h2><span class="subtle" id="invitation-quota"></span></div><div class="list-controls"><label>Search recipients<input class="input" id="invitation-search" type="search" maxlength="200" autocomplete="off" placeholder="Email or invitation ID"></label><label>Delivery status<select class="input" id="invitation-status-filter"><option value="">All delivery states</option><option value="sent">Email sent</option><option value="queued">Email queued</option><option value="retrying">Email retrying</option><option value="failed">Email failed</option><option value="manual">Manual delivery</option></select></label><label>Scope<select class="input" id="invitation-scope-filter"><option value="">All accessible scopes</option><option value="workspace">Workspace</option><option value="personal">Personal</option></select></label><span class="subtle" id="invitation-count" role="status"></span></div><div class="pending-list" id="invitation-list"></div></article>
       </section>
       <section id="project-page"${initialView === "project" ? ' aria-busy="true" data-loading="initial"' : " hidden"}>
-        <div class="project-loading" id="project-loading"${initialView === "project" ? "" : " hidden"}></div>
-        <div class="project-resolved"><div class="project-page-head"><div class="project-heading"><p class="project-kicker" id="project-workspace">Workspace</p><h1 id="project-name" tabindex="-1">Project</h1><div class="project-url-row"><a id="project-url" target="_blank" rel="noreferrer"></a><button class="button ghost small" id="copy-project-url" type="button">Copy</button></div></div><div class="project-actions"><span class="status" id="project-status"></span><a class="button secondary small" id="visit-project" target="_blank" rel="noreferrer">Visit <svg class="ui-icon" aria-hidden="true"><use href="#ui-icon-external"></use></svg></a></div></div>
+        <div class="project-loading" id="project-loading"${initialView === "project" ? "" : " hidden"}></div>`;
+  const dialogsBlock = cachedConsoleDialogs ??= `        <div class="project-resolved"><div class="project-page-head"><div class="project-heading"><p class="project-kicker" id="project-workspace">Workspace</p><h1 id="project-name" tabindex="-1">Project</h1><div class="project-url-row"><a id="project-url" target="_blank" rel="noreferrer"></a><button class="button ghost small" id="copy-project-url" type="button">Copy</button></div></div><div class="project-actions"><span class="status" id="project-status"></span><a class="button secondary small" id="visit-project" target="_blank" rel="noreferrer">Visit <svg class="ui-icon" aria-hidden="true"><use href="#ui-icon-external"></use></svg></a></div></div>
         <nav class="tabs desktop-project-tabs" aria-label="Project"><a class="tab active" href="/overview" data-tab="performance" data-route>Performance</a><a class="tab" href="/overview" data-tab="deployments" data-route>Deployments</a><a class="tab" href="/overview" data-tab="previews" data-route>Previews</a><a class="tab" href="/overview" data-tab="environments" data-route>Environments</a><a class="tab" href="/overview" data-tab="domains" data-route>Domains</a><a class="tab" href="/overview" data-tab="logs" data-route>Logs</a><a class="tab" href="/overview" data-tab="jobs" data-route>Jobs</a><a class="tab" href="/overview" data-tab="backups" data-route>Backups</a><a class="tab" href="/overview" data-tab="storage" data-route>Storage</a><a class="tab" href="/overview" data-tab="settings" data-route>Settings</a><a class="tab" href="/overview" data-tab="incidents" data-route>Incidents</a><a class="tab" href="/overview" data-tab="slo" data-route>Service objectives</a></nav>
         <dialog class="modal" id="incident-confirmation" aria-labelledby="incident-confirm-title" aria-describedby="incident-confirm-message"><div class="panel-head"><h2 id="incident-confirm-title">Confirm workspace action</h2></div><div class="panel-body"><p id="incident-confirm-message"></p><div class="actions"><button class="button secondary" type="button" id="incident-confirm-cancel">Keep editing</button><button class="button danger" type="button" id="incident-confirm-accept">Discard draft</button></div></div></dialog>
         <section id="tab-incidents" hidden>
@@ -512,9 +516,8 @@ select option{background-color:#14171c;color:var(--text)}
 <dialog id="provider-failover-dialog" aria-labelledby="provider-failover-dialog-title"><form method="dialog" id="provider-failover-form"><div class="dialog-head"><h2 id="provider-failover-dialog-title">Recover on another provider?</h2><p class="subtle">Emergency recovery restores this encrypted backup as a new generation. It never copies live state from the failed runner.</p></div><div class="dialog-body"><div class="admin-warning critical">First stop or network-fence the old runtime, then revoke its runner credential from Control plane. A heartbeat timeout alone is not proof that the old runtime stopped.</div><div class="detail-list"><div class="detail-row"><span>Fenced source</span><span class="mono" id="provider-failover-source-copy">—</span></div><div class="detail-row"><span>Recovery point</span><span class="mono" id="provider-failover-backup-copy">—</span></div></div><input id="provider-failover-source" type="hidden"><input id="provider-failover-backup" type="hidden"><p>Type <code class="mono" id="provider-failover-code"></code> to continue.</p><div class="field"><label for="provider-failover-confirmation">Confirmation</label><input class="input mono" id="provider-failover-confirmation" required maxlength="500" autocomplete="off" spellcheck="false"></div><label class="check-row"><input id="provider-failover-fenced" type="checkbox" required><span>I have stopped or isolated the source runtime and revoked its Clank runner credential.</span></label><label class="check-row"><input id="provider-failover-data-loss" type="checkbox" required><span>I understand changes newer than this recovery point will not exist on the target.</span></label><p class="error" id="provider-failover-error" role="alert"></p><div class="dialog-actions"><button class="button secondary" type="button" data-close="provider-failover-dialog">Cancel</button><button class="button danger" id="provider-failover-submit" type="submit">Start emergency recovery</button></div></div></form></dialog>
 <dialog id="impersonation-dialog" aria-labelledby="impersonation-dialog-title"><form method="dialog" id="impersonation-form"><div class="dialog-head"><h2 id="impersonation-dialog-title">Start read-only support session?</h2><p class="subtle">This is a short-lived, audited view of the target account. Platform administration and every mutation remain blocked.</p></div><div class="dialog-body"><div class="admin-warning">Support access expires after 15 minutes and is bound to this browser session. Never request or enter the user's password.</div><div class="field"><label>Target account</label><input class="input" id="impersonation-target-display" readonly></div><input id="impersonation-target-id" type="hidden"><div class="field"><label for="impersonation-reason">Audit reason</label><input class="input" id="impersonation-reason" required minlength="8" maxlength="500" autocomplete="off" placeholder="Investigate support ticket CLANK-123"></div><div class="field"><label for="impersonation-confirmation">Type the target email exactly</label><input class="input" id="impersonation-confirmation" type="email" required maxlength="320" autocomplete="off"></div><p class="error" id="impersonation-error" role="alert"></p><div class="dialog-actions"><button class="button secondary" type="button" data-close="impersonation-dialog">Cancel</button><button class="button danger" id="impersonation-submit" type="submit">Start support session</button></div></div></form></dialog>
 <dialog class="quota-dialog" id="quota-dialog" aria-labelledby="quota-dialog-title"><form method="dialog" id="quota-form"><div class="dialog-head"><h2 id="quota-dialog-title">Account and workspace limits</h2><p class="subtle" id="quota-target">Choose explicit capacity where this account should differ from platform defaults.</p></div><div class="dialog-body"><div class="field quota-scope"><label for="quota-scope">Apply limits to</label><select class="input" id="quota-scope"></select></div><div class="field" id="quota-billing-field" hidden><label for="quota-billing-plan">Operator-granted plan</label><select class="input" id="quota-billing-plan"></select><span class="quota-field-copy" id="quota-billing-copy"></span></div><div class="admin-warning">Blank values inherit from the account or platform default. Saving a lower limit never removes application resources. Backup retention reconciles oldest restore points when the next backup is created.</div><div class="quota-fields" id="quota-fields"></div><p class="quota-note" id="quota-note"></p><p class="error" id="quota-error" role="alert"></p><div class="dialog-actions"><button class="button secondary" type="button" data-close="quota-dialog">Cancel</button><button class="button" id="quota-submit" type="submit">Save limits</button></div></div></form></dialog>
-<div class="toast-region" id="toasts" aria-live="polite"></div>
-<script nonce="${nonce}">const initial=${state};
-(function(){"use strict";
+<div class="toast-region" id="toasts" aria-live="polite"></div>`;
+  const scriptTail = cachedConsoleScriptTail ??= `(function(){"use strict";
 const TemporaryAccessError=${TemporaryAccessError.toString()};
 const validateTemporaryAccessGrant=${validateTemporaryAccessGrant.toString()};
 const createTemporaryAccessClient=${createTemporaryAccessClient.toString()};
@@ -1548,7 +1551,8 @@ q("#sidebar-scrim").onclick=()=>closeSidebar(true);
 q("#sidebar-close").onclick=()=>closeSidebar(true);
 state.pendingInvitationToken=takeInvitationToken();showAuthenticated(initial.authenticated);if(initial.authenticated){loadDevice();startRefresh()}applyRoute();
 })();</script></body></html>`;
-  return new Response(body, {
+  const body = `${bodyHead}\n${dialogsBlock}\n<script nonce="${nonce}">const initial=${state};\n${scriptTail}`;
+  const init: ResponseInit = {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -1559,11 +1563,17 @@ state.pendingInvitationToken=takeInvitationToken();showAuthenticated(initial.aut
       "permissions-policy": "camera=(), microphone=(), geolocation=()",
       "cross-origin-opener-policy": "same-origin",
     },
-  });
+  };
+  return makeResponse ? makeResponse(body, init) : new Response(body, init);
 }
 
+const nonceBuffer = new Uint8Array(18);
 function randomNonce(bytes: number): string {
-  const binary = Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) => String.fromCharCode(byte)).join("");
+  const buf = bytes === 18 ? nonceBuffer : new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  if (typeof Buffer !== "undefined") return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("base64url");
+  let binary = "";
+  for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i]!);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 

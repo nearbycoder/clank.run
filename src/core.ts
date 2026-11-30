@@ -530,24 +530,26 @@ export function store<T extends object>(initial: T): T {
   if (toOrig.has(initial)) return initial;
   const sigs = new Map<PropertyKey, ReactiveSignal<unknown>>();
   const iter = new ReactiveSignal(0);
-  const isArr = Array.isArray(initial);
+  const arr = Array.isArray(initial) ? initial as unknown[] : undefined;
+  const arrVer = arr ? new ReactiveSignal(0) : undefined;
+  const wrap = (v: unknown) => v && typeof v === "object" ? store(v as object) : v;
+  const arrIter = function* () { arrVer!.get(); for (const v of arr!) yield wrap(v); };
   const proxied = new Proxy(initial, {
     get(t, k, rec) {
       if (k === STORE) return true;
       if (k === RAW) return t;
+      if (arr && k === Symbol.iterator && Reflect.get(t, k, rec) === Array.prototype[Symbol.iterator]) return arrIter;
       let e = sigs.get(k);
       if (!e) sigs.set(k, e = new ReactiveSignal<unknown>(Reflect.get(t, k, rec)));
-      const v = e.get();
-      return v && typeof v === "object" ? (toProx.get(v as object) ?? store(v as object)) : v;
+      return wrap(e.get());
     },
     set(t, k, v, rec) {
       const owned = Object.hasOwn(t, k), raw = toRaw(v);
-      if (!isArr && owned && k !== "__proto__") {
+      if (!arr && owned && k !== "__proto__") {
         const r = Reflect.set(t, k, raw, rec);
         sigs.get(k)?._set(Reflect.get(t, k, rec));
         return r;
       }
-      const arr = isArr ? t as unknown[] : undefined;
       const pLen = arr ? arr.length : 0;
       const pKeys = arr && k === "length" && (typeof raw !== "number" || raw < pLen) ? Reflect.ownKeys(t).length : 0;
       const r = k === "__proto__"
@@ -563,6 +565,7 @@ export function store<T extends object>(initial: T): T {
           if (Reflect.ownKeys(t).length < pKeys) iter._set(iter._v + 1);
         }
         if (arr && k !== "length" && arr.length !== pLen) sigs.get("length")?._set(arr.length);
+        if (arrVer) arrVer._set(arrVer._v + 1);
         if (owned !== Object.hasOwn(t, k)) iter._set(iter._v + 1);
       });
       return r;
@@ -573,6 +576,7 @@ export function store<T extends object>(initial: T): T {
       if (!r || !owned) return r;
       batch(() => {
         sigs.get(k)?._set(Reflect.get(t, k, proxied));
+        if (arrVer) arrVer._set(arrVer._v + 1);
         iter._set(iter._v + 1);
       });
       return r;

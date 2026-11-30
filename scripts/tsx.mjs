@@ -10,17 +10,30 @@ const FRAGMENT = "__clankFragment";
 const EXPR = "__clankExpression";
 const SOURCE = "__clankSource";
 
+function isAsciiIdentStart(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+function isAsciiIdentPart(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+}
+function isTagChar(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c === 46 || c === 58 || c === 45;
+}
+function isSpaceCode(c) {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || (c >= 128 && /\s/.test(String.fromCharCode(c)));
+}
+
 export function transformTSX(source, options = {}) {
   // Use a Clank-specific pragma so TypeScript does not try to resolve the
   // conventional jsx-runtime module while `jsx: preserve` is enabled.
-  const importSource = source.match(/@clankImportSource\s+([^\s*]+)/)?.[1]
-    ?? options.importSource
-    ?? "@clank.run/framework";
+  const importSource = source.includes("@clankImportSource")
+    ? (source.match(/@clankImportSource\s+([^\s*]+)/)?.[1] ?? options.importSource ?? "@clank.run/framework")
+    : (options.importSource ?? "@clank.run/framework");
   if (options.hydrationDiagnostics !== undefined && typeof options.hydrationDiagnostics !== "boolean") throw new TypeError("hydrationDiagnostics must be a boolean.");
   const file = (options.filename ?? "module.tsx").split(/[\\/]/u).at(-1);
   if (options.hydrationDiagnostics && !/^[A-Za-z0-9_.-]{1,128}$/u.test(file)) throw new TypeError("Hydration diagnostics require a bounded source basename.");
   const lineStarts = [0];
-  if (options.hydrationDiagnostics) for (let index = 0; index < source.length; index++) if (source[index] === "\n") lineStarts.push(index + 1);
+  if (options.hydrationDiagnostics) for (let index = 0; index < source.length; index++) if (source.charCodeAt(index) === 10) lineStarts.push(index + 1);
   const state = { source, transformed: false, inspection: options.hydrationDiagnostics === true, file, lineStarts };
   const code = transformRegion(state, 0, source.length);
   if (!state.transformed) return { code: source, transformed: false };
@@ -31,54 +44,69 @@ export function transformTSX(source, options = {}) {
 function transformRegion(state, start, end) {
   const { source } = state;
   let output = "";
+  let copied = start;
   let index = start;
   while (index < end) {
-    const literalEnd = skipLiteralOrComment(source, index);
-    if (literalEnd > index) {
-      output += source.slice(index, literalEnd);
-      index = literalEnd;
-      continue;
-    }
-    if (source[index] === "<" && looksLikeJSXStart(source, index, start)) {
+    const c = source.charCodeAt(index);
+    if (c === 34 || c === 39 || c === 96 || c === 47) {
+      const literalEnd = skipLiteralOrComment(source, index, c);
+      if (literalEnd > index) {
+        index = literalEnd;
+        continue;
+      }
+    } else if (c === 60 && looksLikeJSXStart(source, index, start)) {
       const parsed = parseElement(state, index);
+      if (index > copied) output += source.slice(copied, index);
       output += parsed.code;
       index = parsed.end;
+      copied = index;
       state.transformed = true;
       continue;
     }
-    output += source[index++];
+    index++;
   }
-  return output;
+  if (copied === start) return source.slice(start, end);
+  return copied < end ? output + source.slice(copied, end) : output;
 }
 
 function looksLikeJSXStart(source, index, floor) {
-  const next = source[index + 1];
-  if (next !== ">" && !/[A-Za-z_$]/.test(next ?? "")) return false;
-  if (next !== ">") {
+  const next = source.charCodeAt(index + 1);
+  if (next !== 62 && !isAsciiIdentStart(next)) return false;
+  if (next !== 62) {
     let generic = index + 1;
-    while (/[A-Za-z0-9_$]/.test(source[generic] ?? "")) generic++;
+    while (generic < source.length && isAsciiIdentPart(source.charCodeAt(generic))) generic++;
     generic = skipSpace(source, generic);
-    if (source[generic] === "," || source.startsWith("extends ", generic)) return false;
+    const gc = source.charCodeAt(generic);
+    if (gc === 44 || (gc === 101 && source.startsWith("extends ", generic))) return false;
   }
   let previous = index - 1;
-  while (previous >= floor && /\s/.test(source[previous])) previous--;
+  while (previous >= floor && isSpaceCode(source.charCodeAt(previous))) previous--;
   if (previous < floor) return true;
-  if (/[=(:,\[{!&|?;>]/.test(source[previous])) return true;
+  const pc = source.charCodeAt(previous);
+  if (pc === 61 || pc === 40 || pc === 58 || pc === 44 || pc === 91 || pc === 123 || pc === 33 || pc === 38 || pc === 124 || pc === 63 || pc === 59 || pc === 62) return true;
   let wordEnd = previous + 1;
-  while (previous >= floor && /[A-Za-z]/.test(source[previous])) previous--;
-  const word = source.slice(previous + 1, wordEnd);
-  return word === "return" || word === "yield" || word === "case" || word === "else";
+  while (previous >= floor) {
+    const wc = source.charCodeAt(previous);
+    if ((wc >= 65 && wc <= 90) || (wc >= 97 && wc <= 122)) previous--;
+    else break;
+  }
+  const wlen = wordEnd - (previous + 1);
+  if (wlen === 6) return source.startsWith("return", previous + 1);
+  if (wlen === 5) return source.startsWith("yield", previous + 1);
+  if (wlen === 4) return source.startsWith("case", previous + 1) || source.startsWith("else", previous + 1);
+  return false;
 }
 
 function parseElement(state, start) {
   const { source } = state;
+  const len = source.length;
   let index = start + 1;
-  const fragment = source[index] === ">";
+  const fragment = source.charCodeAt(index) === 62;
   let tag = "";
   if (fragment) index++;
   else {
     const tagStart = index;
-    while (index < source.length && /[A-Za-z0-9_$.:\-]/.test(source[index])) index++;
+    while (index < len && isTagChar(source.charCodeAt(index))) index++;
     tag = source.slice(tagStart, index);
     if (!tag) throw syntaxError(source, start, "Expected a JSX tag name.");
   }
@@ -86,19 +114,20 @@ function parseElement(state, start) {
   const attributes = [];
   let selfClosing = false;
   if (!fragment) {
-    while (index < source.length) {
+    while (index < len) {
       index = skipSpace(source, index);
-      if (source.startsWith("/>", index)) {
+      const c = source.charCodeAt(index);
+      if (c === 47 && source.charCodeAt(index + 1) === 62) {
         selfClosing = true;
         index += 2;
         break;
       }
-      if (source[index] === ">") {
+      if (c === 62) {
         index++;
         break;
       }
-      if (source[index] === "{") {
-        const balanced = readBalanced(source, index, "{", "}");
+      if (c === 123) {
+        const balanced = readBalanced(source, index, 123, 125);
         const content = balanced.content.trim();
         if (!content.startsWith("...")) throw syntaxError(source, index, "Only spread attributes may omit a name.");
         attributes.push(`...(${transformRegion(state, balanced.innerStart + 3, balanced.innerEnd)})`);
@@ -106,27 +135,30 @@ function parseElement(state, start) {
         continue;
       }
       const nameStart = index;
-      while (index < source.length && !/[\s=/>]/.test(source[index])) index++;
+      while (index < len) {
+        const nc = source.charCodeAt(index);
+        if (nc === 61 || nc === 47 || nc === 62 || isSpaceCode(nc)) break;
+        index++;
+      }
       const name = source.slice(nameStart, index);
       if (!name) throw syntaxError(source, index, "Expected a JSX attribute.");
       index = skipSpace(source, index);
-      if (source[index] !== "=") {
+      if (source.charCodeAt(index) !== 61) {
         attributes.push(`${JSON.stringify(name)}: true`);
         continue;
       }
       index = skipSpace(source, index + 1);
       let value;
-      if (source[index] === '"' || source[index] === "'") {
-        const quote = source[index++];
-        const valueStart = index;
-        while (index < source.length && source[index] !== quote) {
-          index++;
-        }
-        if (source[index] !== quote) throw syntaxError(source, valueStart, "Unterminated JSX attribute string.");
-        value = JSON.stringify(decodeEntities(source.slice(valueStart, index)));
+      const vc = source.charCodeAt(index);
+      if (vc === 34 || vc === 39) {
         index++;
-      } else if (source[index] === "{") {
-        const balanced = readBalanced(source, index, "{", "}");
+        const valueStart = index;
+        const closeQuote = source.indexOf(vc === 34 ? '"' : "'", index);
+        if (closeQuote === -1) throw syntaxError(source, valueStart, "Unterminated JSX attribute string.");
+        value = JSON.stringify(decodeEntities(source.slice(valueStart, closeQuote)));
+        index = closeQuote + 1;
+      } else if (vc === 123) {
+        const balanced = readBalanced(source, index, 123, 125);
         const raw = balanced.content.trim();
         if (!raw) throw syntaxError(source, index, `Attribute ${name} needs a value.`);
         const transformed = transformRegion(state, balanced.innerStart, balanced.innerEnd).trim();
@@ -134,7 +166,11 @@ function parseElement(state, start) {
         index = balanced.end;
       } else {
         const valueStart = index;
-        while (index < source.length && !/[\s/>]/.test(source[index])) index++;
+        while (index < len) {
+          const uc = source.charCodeAt(index);
+          if (uc === 47 || uc === 62 || isSpaceCode(uc)) break;
+          index++;
+        }
         value = JSON.stringify(source.slice(valueStart, index));
       }
       attributes.push(`${JSON.stringify(name)}: ${value}`);
@@ -144,36 +180,37 @@ function parseElement(state, start) {
   const children = [];
   let closed = selfClosing;
   if (!selfClosing) {
-    while (index < source.length) {
-      if (source.startsWith("</", index)) {
+    while (index < len) {
+      const c = source.charCodeAt(index);
+      if (c === 60 && source.charCodeAt(index + 1) === 47) {
         index += 2;
         index = skipSpace(source, index);
         if (fragment) {
-          if (source[index] !== ">") throw syntaxError(source, index, "Expected </> to close the fragment.");
+          if (source.charCodeAt(index) !== 62) throw syntaxError(source, index, "Expected </> to close the fragment.");
           index++;
         } else {
           const closeStart = index;
-          while (index < source.length && /[A-Za-z0-9_$.:\-]/.test(source[index])) index++;
+          while (index < len && isTagChar(source.charCodeAt(index))) index++;
           const closing = source.slice(closeStart, index);
           if (closing !== tag) throw syntaxError(source, closeStart, `Expected </${tag}> but found </${closing}>.`);
           index = skipSpace(source, index);
-          if (source[index] !== ">") throw syntaxError(source, index, `Expected > after </${tag}.`);
+          if (source.charCodeAt(index) !== 62) throw syntaxError(source, index, `Expected > after </${tag}.`);
           index++;
         }
         closed = true;
         break;
       }
-      if (source[index] === "<") {
+      if (c === 60) {
         const child = parseElement(state, index);
         children.push(child.code);
         index = child.end;
         state.transformed = true;
         continue;
       }
-      if (source[index] === "{") {
-        const balanced = readBalanced(source, index, "{", "}");
+      if (c === 123) {
+        const balanced = readBalanced(source, index, 123, 125);
         const raw = balanced.content.trim();
-        if (raw && !/^\/\*[\s\S]*\*\/$/.test(raw) && !/^\/\//.test(raw)) {
+        if (raw && !/^\/\*[\s\S]*\*\/$/.test(raw) && !raw.startsWith("//")) {
           const transformed = transformRegion(state, balanced.innerStart, balanced.innerEnd).trim();
           children.push(wrapChild(transformed));
         }
@@ -181,7 +218,11 @@ function parseElement(state, start) {
         continue;
       }
       const textStart = index;
-      while (index < source.length && source[index] !== "<" && source[index] !== "{") index++;
+      while (index < len) {
+        const tc = source.charCodeAt(index);
+        if (tc === 60 || tc === 123) break;
+        index++;
+      }
       const text = normalizeText(decodeEntities(source.slice(textStart, index)));
       if (text) children.push(JSON.stringify(text));
     }
@@ -193,10 +234,11 @@ function parseElement(state, start) {
   const type = fragment ? FRAGMENT : tagExpression(tag);
   const props = `{ ${attributes.join(", ")} }`;
   const vnode = `${JSX}(${type}, ${props}${children.length ? `, ${children.join(", ")}` : ""})`;
+  if (!state.inspection) return { code: vnode, end: index };
   let low = 0, high = state.lineStarts.length;
-  while (low + 1 < high) { const middle = Math.floor((low + high) / 2); if (state.lineStarts[middle] <= start) low = middle; else high = middle; }
+  while (low + 1 < high) { const middle = (low + high) >>> 1; if (state.lineStarts[middle] <= start) low = middle; else high = middle; }
   return {
-    code: state.inspection ? `${SOURCE}(${vnode}, ${JSON.stringify({ file: state.file, line: low + 1, column: start - state.lineStarts[low] + 1 })})` : vnode,
+    code: `${SOURCE}(${vnode}, ${JSON.stringify({ file: state.file, line: low + 1, column: start - state.lineStarts[low] + 1 })})`,
     end: index,
   };
 }
@@ -216,18 +258,18 @@ function isFunction(code) {
   const input = code.trim();
   if (/^(?:async\s+)?function\b/.test(input)) return true;
   let index = 0;
-  if (input.startsWith("async") && !/[A-Za-z0-9_$]/.test(input[5] ?? "")) index = skipSpace(input, 5);
-  if (/[A-Za-z_$]/.test(input[index] ?? "")) {
+  if (input.startsWith("async") && !isAsciiIdentPart(input.charCodeAt(5))) index = skipSpace(input, 5);
+  if (isAsciiIdentStart(input.charCodeAt(index))) {
     index++;
-    while (/[A-Za-z0-9_$]/.test(input[index] ?? "")) index++;
+    while (index < input.length && isAsciiIdentPart(input.charCodeAt(index))) index++;
     return input.startsWith("=>", skipSpace(input, index));
   }
-  if (input[index] !== "(") return false;
+  if (input.charCodeAt(index) !== 40) return false;
   try {
-    const parameters = readBalanced(input, index, "(", ")");
+    const parameters = readBalanced(input, index, 40, 41);
     index = skipSpace(input, parameters.end);
     if (input.startsWith("=>", index)) return true;
-    if (input[index] !== ":") return false;
+    if (input.charCodeAt(index) !== 58) return false;
     return input.indexOf("=>", index + 1) !== -1;
   } catch {
     return false;
@@ -283,12 +325,15 @@ function tagExpression(tag) {
     : tag;
 }
 
+const ENTITY_MAP = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
 function normalizeText(value) {
+  if (!value.includes("\n") && !value.includes("\r") && !value.includes("\t")) return value;
   const lines = value.replace(/\r/g, "").replace(/\t/g, " ").split("\n");
   if (lines.length === 1) return lines[0];
   const words = [];
-  for (const line of lines) {
-    const compact = line.trim().replace(/\s+/g, " ");
+  for (let i = 0; i < lines.length; i++) {
+    const compact = lines[i].trim().replace(/\s+/g, " ");
     if (compact) words.push(compact);
   }
   const text = words.join(" ");
@@ -297,27 +342,22 @@ function normalizeText(value) {
 }
 
 function decodeEntities(value) {
-  return value.replace(/&(amp|lt|gt|quot|apos|#39);/g, (entity, name) => ({
-    amp: "&",
-    lt: "<",
-    gt: ">",
-    quot: '"',
-    apos: "'",
-    "#39": "'",
-  })[name] ?? entity);
+  if (!value.includes("&")) return value;
+  return value.replace(/&(amp|lt|gt|quot|apos|#39);/g, (entity, name) => ENTITY_MAP[name] ?? entity);
 }
 
-function readBalanced(source, start, open, close) {
+function readBalanced(source, start, openCode, closeCode) {
   let depth = 0;
   let index = start;
-  while (index < source.length) {
-    const skipped = skipLiteralOrComment(source, index);
-    if (skipped > index) {
-      index = skipped;
-      continue;
+  const len = source.length;
+  while (index < len) {
+    const c = source.charCodeAt(index);
+    if (c === 34 || c === 39 || c === 96 || c === 47) {
+      const skipped = skipLiteralOrComment(source, index, c);
+      if (skipped > index) { index = skipped; continue; }
     }
-    if (source[index] === open) depth++;
-    else if (source[index] === close && --depth === 0) {
+    if (c === openCode) depth++;
+    else if (c === closeCode && --depth === 0) {
       return {
         content: source.slice(start + 1, index),
         innerStart: start + 1,
@@ -327,44 +367,50 @@ function readBalanced(source, start, open, close) {
     }
     index++;
   }
-  throw syntaxError(source, start, `Unclosed ${open}.`);
+  throw syntaxError(source, start, `Unclosed ${String.fromCharCode(openCode)}.`);
 }
 
-function skipLiteralOrComment(source, index) {
-  const quote = source[index];
-  if (quote === '"' || quote === "'") {
+function skipLiteralOrComment(source, index, c) {
+  const len = source.length;
+  if (c === 34 || c === 39) {
     index++;
-    while (index < source.length) {
-      if (source[index] === "\\") index += 2;
-      else if (source[index] === quote) return index + 1;
+    while (index < len) {
+      const ch = source.charCodeAt(index);
+      if (ch === 92) index += 2;
+      else if (ch === c) return index + 1;
       else index++;
     }
     return index;
   }
-  if (quote === "`") {
+  if (c === 96) {
     index++;
-    while (index < source.length) {
-      if (source[index] === "\\") index += 2;
-      else if (source[index] === "$" && source[index + 1] === "{") {
-        index = readBalanced(source, index + 1, "{", "}").end;
-      } else if (source[index] === "`") return index + 1;
+    while (index < len) {
+      const ch = source.charCodeAt(index);
+      if (ch === 92) index += 2;
+      else if (ch === 36 && source.charCodeAt(index + 1) === 123) {
+        index = readBalanced(source, index + 1, 123, 125).end;
+      } else if (ch === 96) return index + 1;
       else index++;
     }
     return index;
   }
-  if (source.startsWith("//", index)) {
-    const end = source.indexOf("\n", index + 2);
-    return end === -1 ? source.length : end;
-  }
-  if (source.startsWith("/*", index)) {
-    const end = source.indexOf("*/", index + 2);
-    return end === -1 ? source.length : end + 2;
+  if (c === 47) {
+    const next = source.charCodeAt(index + 1);
+    if (next === 47) {
+      const end = source.indexOf("\n", index + 2);
+      return end === -1 ? len : end;
+    }
+    if (next === 42) {
+      const end = source.indexOf("*/", index + 2);
+      return end === -1 ? len : end + 2;
+    }
   }
   return index;
 }
 
 function skipSpace(source, index) {
-  while (index < source.length && /\s/.test(source[index])) index++;
+  const len = source.length;
+  while (index < len && isSpaceCode(source.charCodeAt(index))) index++;
   return index;
 }
 

@@ -170,6 +170,39 @@ export async function openFileEmailService(options: {
   };
 }
 
+async function withDeliveryRetries<T>(
+  retries: number,
+  timeoutMs: number,
+  timeoutMessage: string,
+  runAttempt: (
+    attempt: number,
+    signal: AbortSignal,
+  ) => Promise<{ done: true; value: T } | { done: false; error?: unknown }>,
+  onExhausted?: () => never,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(new Error(timeoutMessage)), timeoutMs);
+    try {
+      const outcome = await runAttempt(attempt, controller.signal);
+      if (outcome.done) return outcome.value;
+      lastError = outcome.error;
+      if (attempt === retries && outcome.error !== undefined) throw outcome.error;
+    } catch (error) {
+      if (error instanceof PermanentDeliveryError) throw error;
+      lastError = error;
+      if (attempt === retries) throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (attempt < retries) await retryDelay(attempt);
+  }
+  if (lastError !== undefined) throw lastError;
+  if (onExhausted) onExhausted();
+  throw lastError;
+}
+
 export function createHttpEmailService(options: {
   url: string;
   token?: string;
@@ -187,48 +220,36 @@ export function createHttpEmailService(options: {
   return {
     async send(message) {
       const normalized = normalizeEmailMessage(message);
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(new Error("Email delivery timed out.")), timeoutMs);
-        try {
-          const response = await fetcher(url, {
-            method: "POST",
-            redirect: "error",
-            signal: controller.signal,
-            headers: {
-              "content-type": "application/json",
-              accept: "application/json",
-              ...headers,
-              ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-              ...(normalized.idempotencyKey ? { "idempotency-key": normalized.idempotencyKey } : {}),
-            },
-            body: JSON.stringify(normalized),
-          });
-          if (response.ok) {
-            const payload = await boundedReceipt(response);
-            return {
+      return await withDeliveryRetries(retries, timeoutMs, "Email delivery timed out.", async (_attempt, signal) => {
+        const response = await fetcher(url, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+            ...headers,
+            ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+            ...(normalized.idempotencyKey ? { "idempotency-key": normalized.idempotencyKey } : {}),
+          },
+          body: JSON.stringify(normalized),
+        });
+        if (response.ok) {
+          const payload = await boundedReceipt(response);
+          return {
+            done: true,
+            value: {
               id: typeof payload.id === "string" ? payload.id : crypto.randomUUID(),
               acceptedAt: Date.now(),
               provider: new URL(url).hostname,
-            };
-          }
-          await response.body?.cancel().catch(() => undefined);
-          const retryable = response.status === 429 || response.status >= 500;
-          const failure = new Error(`Email service returned ${response.status}.`);
-          lastError = failure;
-          if (!retryable) throw new PermanentDeliveryError(failure.message);
-          if (attempt === retries) throw failure;
-        } catch (error) {
-          if (error instanceof PermanentDeliveryError) throw error;
-          lastError = error;
-          if (attempt === retries) throw error;
-        } finally {
-          clearTimeout(timeout);
+            },
+          };
         }
-        await retryDelay(attempt);
-      }
-      throw lastError;
+        await response.body?.cancel().catch(() => undefined);
+        const failure = new Error(`Email service returned ${response.status}.`);
+        if (response.status !== 429 && response.status < 500) throw new PermanentDeliveryError(failure.message);
+        return { done: false, error: failure };
+      });
     },
   };
 }
@@ -257,70 +278,47 @@ export function createResendEmailService(options: {
       const normalized = normalizeEmailMessage(message);
       if (normalized.to.length > 50) throw new TypeError("Resend accepts at most 50 recipients.");
       const tags = normalized.tags ? resendTags(normalized.tags) : undefined;
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(new Error("Email delivery timed out.")), timeoutMs);
-        try {
-          const response = await fetcher(apiUrl, {
-            method: "POST",
-            redirect: "error",
-            signal: controller.signal,
-            headers: {
-              authorization: `Bearer ${apiKey}`,
-              "content-type": "application/json",
-              accept: "application/json",
-              ...(normalized.idempotencyKey
-                ? { "idempotency-key": normalized.idempotencyKey }
-                : {}),
-            },
-            body: JSON.stringify({
-              from: providerEmailAddress(normalized.from),
-              to: normalized.to.map(providerEmailAddress),
-              subject: normalized.subject,
-              ...(normalized.text === undefined ? {} : { text: normalized.text }),
-              ...(normalized.html === undefined ? {} : { html: normalized.html }),
-              ...(normalized.replyTo ? { reply_to: providerEmailAddress(normalized.replyTo) } : {}),
-              ...(normalized.headers ? { headers: normalized.headers } : {}),
-              ...(tags
-                ? {
-                    tags: Object.entries(tags).map(([name, value]) => ({
-                      name,
-                      value,
-                    })),
-                  }
-                : {}),
-            }),
-          });
-          if (response.ok) {
-            const payload = await boundedReceipt(response);
-            return {
+      return await withDeliveryRetries(retries, timeoutMs, "Email delivery timed out.", async (_attempt, signal) => {
+        const response = await fetcher(apiUrl, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            authorization: `Bearer ${apiKey}`,
+            "content-type": "application/json",
+            accept: "application/json",
+            ...(normalized.idempotencyKey ? { "idempotency-key": normalized.idempotencyKey } : {}),
+          },
+          body: JSON.stringify({
+            from: providerEmailAddress(normalized.from),
+            to: normalized.to.map(providerEmailAddress),
+            subject: normalized.subject,
+            ...(normalized.text === undefined ? {} : { text: normalized.text }),
+            ...(normalized.html === undefined ? {} : { html: normalized.html }),
+            ...(normalized.replyTo ? { reply_to: providerEmailAddress(normalized.replyTo) } : {}),
+            ...(normalized.headers ? { headers: normalized.headers } : {}),
+            ...(tags ? { tags: Object.entries(tags).map(([name, value]) => ({ name, value })) } : {}),
+          }),
+        });
+        if (response.ok) {
+          const payload = await boundedReceipt(response);
+          return {
+            done: true,
+            value: {
               id: typeof payload.id === "string" ? payload.id : crypto.randomUUID(),
               acceptedAt: Date.now(),
               provider: "resend",
-            };
-          }
-          const errorPayload = await boundedReceipt(response);
-          const retryable = response.status === 429
-            || response.status >= 500
-            || (
-              response.status === 409
-              && errorPayload.name === "concurrent_idempotent_requests"
-            );
-          const failure = new Error(`Resend returned ${response.status}.`);
-          lastError = failure;
-          if (!retryable) throw new PermanentDeliveryError(failure.message);
-          if (attempt === retries) throw failure;
-        } catch (error) {
-          if (error instanceof PermanentDeliveryError) throw error;
-          lastError = error;
-          if (attempt === retries) throw error;
-        } finally {
-          clearTimeout(timeout);
+            },
+          };
         }
-        await retryDelay(attempt);
-      }
-      throw lastError;
+        const errorPayload = await boundedReceipt(response);
+        const retryable = response.status === 429
+          || response.status >= 500
+          || (response.status === 409 && errorPayload.name === "concurrent_idempotent_requests");
+        const failure = new Error(`Resend returned ${response.status}.`);
+        if (!retryable) throw new PermanentDeliveryError(failure.message);
+        return { done: false, error: failure };
+      });
     },
   };
 }
@@ -821,14 +819,14 @@ export function createWebhookSender(options: {
       const signed = await signWebhook(body, input.secret);
       const deliveryId = input.idempotencyKey ?? crypto.randomUUID();
       let lastStatus = 0;
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(new Error("Webhook delivery timed out.")), timeoutMs);
-        try {
+      return withDeliveryRetries<{ status: number; attempts: number }>(
+        retries,
+        timeoutMs,
+        "Webhook delivery timed out.",
+        async (attempt, signal) => {
           const response = await fetcher(url, {
             method: "POST",
-            signal: controller.signal,
+            signal,
             headers: {
               "content-type": "application/json",
               "x-clank-webhook-event": event,
@@ -842,22 +840,16 @@ export function createWebhookSender(options: {
           });
           lastStatus = response.status;
           await response.body?.cancel().catch(() => undefined);
-          if (response.ok) return { status: response.status, attempts: attempt + 1 };
+          if (response.ok) return { done: true, value: { status: response.status, attempts: attempt + 1 } };
           if (response.status !== 429 && response.status < 500) {
             throw new PermanentDeliveryError(`Webhook endpoint returned ${response.status}.`);
           }
-          lastError = undefined;
-        } catch (error) {
-          if (error instanceof PermanentDeliveryError) throw error;
-          lastError = error;
-          if (attempt === retries) throw error;
-        } finally {
-          clearTimeout(timeout);
-        }
-        if (attempt < retries) await retryDelay(attempt);
-      }
-      if (lastError !== undefined) throw lastError;
-      throw new Error(`Webhook delivery failed after ${retries + 1} attempts (last status ${lastStatus}).`);
+          return { done: false };
+        },
+        () => {
+          throw new Error(`Webhook delivery failed after ${retries + 1} attempts (last status ${lastStatus}).`);
+        },
+      );
     },
   };
 }

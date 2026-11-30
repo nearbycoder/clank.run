@@ -8,7 +8,10 @@ import {
   focusFirst,
   getCollectionNavigationIntent,
   mergeProps,
+  readUiBoolean as readBoolean,
+  requireUiId as requireId,
   resolveDirection,
+  uiAgentProps as agentProps,
   type ChangeDetails,
   type Direction,
   type Orientation,
@@ -2466,20 +2469,8 @@ export function createToolbar<Value extends string>(options: ToolbarOptions<Valu
   };
 }
 
-function requireId(value: string, component: string): string {
-  const id = value?.trim();
-  if (!id || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) {
-    throw new TypeError(`${component} id must start with a letter and contain only letters, numbers, _, ., :, or -.`);
-  }
-  return id;
-}
-
 function readValue<Value>(value: CollectionReadable<Value>): Value {
   return typeof value === "function" ? (value as () => Value)() : value;
-}
-
-function readBoolean(value: CollectionReadable<boolean> | undefined): boolean {
-  return value === undefined ? false : Boolean(readValue(value));
 }
 
 function normalizeCollection<Value extends string, Item extends CollectionItemDefinition<Value>>(
@@ -2597,14 +2588,6 @@ function shallowRecordEqual(previous: Readonly<Record<string, unknown>>, next: R
 function requireHeadingLevel(level: number): number {
   if (!Number.isInteger(level) || level < 1 || level > 6) throw new RangeError("Accordion heading level must be an integer from 1 through 6.");
   return level;
-}
-
-function agentProps(options: CollectionAgentPartOptions): Record<string, string> {
-  return {
-    ...(options.agentId ? { agentId: options.agentId } : {}),
-    ...(options.agentLabel ? { agentLabel: options.agentLabel } : {}),
-    ...(options.agentDescription ? { agentDescription: options.agentDescription } : {}),
-  };
 }
 
 function activateCustomButton(event: KeyboardEvent, blocked: () => boolean, activate: () => void): void {

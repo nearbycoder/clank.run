@@ -6,7 +6,7 @@ import {
   type Computed,
   type ReactiveSignal,
 } from "./core.ts";
-import { createUiManifest, type UiManifest } from "./ui-foundation.ts";
+import { createUiManifest, requireUiId as requireId, type UiManifest } from "./ui-foundation.ts";
 
 /** Compatibility options for Clank's original disclosure controller. */
 export interface DisclosureOptions {
@@ -298,14 +298,6 @@ function readReactiveNumber(
   if (typeof input === "function") return input();
   if (typeof input === "number") return input;
   return input.value;
-}
-
-function requireId(value: string, kind: string): string {
-  const id = value.trim();
-  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) {
-    throw new TypeError(`${kind} id must start with a letter and contain only letters, numbers, _, ., :, or -.`);
-  }
-  return id;
 }
 
 function positiveInteger(value: number, name: string): number {

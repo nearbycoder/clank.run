@@ -74,15 +74,111 @@ export interface SearchBrowsingClient extends SearchClient {
 
 // unicode61 folds Latin accents. Keep original text for display and convert the
 // normalized match offset back to the original UTF-16 coordinate for snippets.
-function searchFold(value: string): string { return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase(); }
+const utf8Length = typeof (globalThis as { Buffer?: { byteLength(v: string, e?: string): number } }).Buffer?.byteLength === "function"
+  ? (value: string) => (globalThis as unknown as { Buffer: { byteLength(v: string, e?: string): number } }).Buffer.byteLength(value, "utf8")
+  : (() => { const enc = new TextEncoder(); return (value: string) => enc.encode(value).length; })();
+const isAscii = typeof (globalThis as { Buffer?: { byteLength(v: string, e?: string): number } }).Buffer?.byteLength === "function"
+  ? (value: string) => (globalThis as unknown as { Buffer: { byteLength(v: string, e?: string): number } }).Buffer.byteLength(value, "utf8") === value.length
+  : (value: string) => !/[^\x00-\x7f]/.test(value);
+function searchFold(value: string): string {
+  return isAscii(value) ? value.toLowerCase() : value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
 function originalOffset(value: string, offset: number): number {
+  if (isAscii(value)) return offset < value.length ? offset : value.length;
   let folded = 0, original = 0;
-  for (const character of value) {
-    const length = searchFold(character).length;
+  const len = value.length;
+  while (original < len) {
+    const code = value.charCodeAt(original);
+    if (code < 128) {
+      if (folded + 1 > offset) return original;
+      folded++; original++;
+      continue;
+    }
+    const cp = value.codePointAt(original)!;
+    const width = cp > 0xffff ? 2 : 1;
+    const length = value.slice(original, original + width).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().length;
     if (length && folded + length > offset) return original;
-    folded += length; original += character.length;
+    folded += length; original += width;
   }
   return original;
+}
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+interface TermScorer {
+  readonly ascii: boolean;
+  readonly combined?: RegExp;
+  readonly firstRe?: RegExp;
+  readonly perTerm?: readonly RegExp[];
+  readonly terms: readonly string[];
+}
+function compileTerms(terms: readonly string[]): TermScorer {
+  if (!terms.length || terms.some(t => !t || !isAscii(t))) return { ascii: false, terms };
+  const escaped = terms.map(escapeRegex);
+  const firstRe = new RegExp(escaped.join("|"), "i");
+  // A single combined /gi regex equals the sum of per-term counts iff no two terms can overlap.
+  let overlaps = false;
+  for (let i = 0; i < terms.length && !overlaps; i++) {
+    const a = terms[i]!;
+    for (let j = 0; j < terms.length && !overlaps; j++) {
+      if (i === j) continue;
+      const b = terms[j]!;
+      if (a.includes(b) || b.includes(a)) { overlaps = true; break; }
+      const maxK = Math.min(a.length, b.length) - 1;
+      for (let k = 1; k <= maxK; k++) {
+        if (a.endsWith(b.slice(0, k))) { overlaps = true; break; }
+      }
+    }
+  }
+  if (!overlaps) return { ascii: true, combined: new RegExp(escaped.join("|"), "gi"), firstRe, terms };
+  return { ascii: true, perTerm: escaped.map(e => new RegExp(e, "gi")), firstRe, terms };
+}
+function scoreRawDocument(rawTitle: string, rawBody: string, scorer: TermScorer): number {
+  if (!scorer.terms.length) return 0;
+  if (scorer.ascii && isAscii(rawTitle) && isAscii(rawBody)) {
+    if (scorer.combined) {
+      const tm = rawTitle.match(scorer.combined);
+      const bm = rawBody.match(scorer.combined);
+      return (tm ? tm.length * 4 : 0) + (bm ? bm.length : 0);
+    }
+    let score = 0;
+    const list = scorer.perTerm!;
+    for (let i = 0; i < list.length; i++) {
+      const re = list[i]!;
+      const tm = rawTitle.match(re);
+      if (tm) score += tm.length * 4;
+      const bm = rawBody.match(re);
+      if (bm) score += bm.length;
+    }
+    return score;
+  }
+  const title = searchFold(rawTitle), body = searchFold(rawBody);
+  let score = 0;
+  for (let i = 0; i < scorer.terms.length; i++) {
+    const term = scorer.terms[i]!, step = term.length;
+    if (step === 0) { score += (title.length > 0 ? title.length - 1 : 0) * 4 + (body.length > 0 ? body.length - 1 : 0); continue; }
+    let pos = title.indexOf(term);
+    if (pos !== -1) { let c = 1; while ((pos = title.indexOf(term, pos + step)) !== -1) c++; score += c * 4; }
+    pos = body.indexOf(term);
+    if (pos !== -1) { let c = 1; while ((pos = body.indexOf(term, pos + step)) !== -1) c++; score += c; }
+  }
+  return score;
+}
+function buildSnippet(rawBody: string, scorer: TermScorer): string {
+  if (!scorer.terms.length) return rawBody.slice(0, 240);
+  if (scorer.ascii && isAscii(rawBody)) {
+    const match = rawBody.search(scorer.firstRe!);
+    const position = match >= 0 ? Math.max(0, match - 60) : 0;
+    return rawBody.slice(position, position + 240);
+  }
+  const body = searchFold(rawBody);
+  let match = Infinity;
+  for (let i = 0; i < scorer.terms.length; i++) {
+    const idx = body.indexOf(scorer.terms[i]!);
+    if (idx >= 0 && idx < match) match = idx;
+  }
+  const position = Number.isFinite(match) ? Math.max(0, originalOffset(rawBody, match) - 60) : 0;
+  return rawBody.slice(position, position + 240);
 }
 
 /** Durable SQLite FTS candidates, current scope/record authorization, then authorized-only ranking. */
@@ -100,6 +196,7 @@ export async function openSearch(options: Omit<SearchOptions, "source" | "browsi
   let browsing: ReturnType<typeof createSearchBrowsing> | undefined, hash: (value: unknown) => string;
   if (browsingConfig) { const cryptoName = "node:crypto", crypto = await import(cryptoName); hash = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
   const fts = binding ? SOURCE_SEARCH_FTS : "clank_search_fts";
+  const bindingDefinition = binding ? JSON.stringify(binding) : "";
   const indexClause = binding ? "index_name=? AND " : "";
   const indexParameters = binding ? [binding.name] : [];
   let native: SQLiteInternal;
@@ -110,7 +207,7 @@ export async function openSearch(options: Omit<SearchOptions, "source" | "browsi
       if (binding) {
         requireFeatureAccess(binding.scope !== "owner" || context.auth.user?.id === input.scope);
         const current = native.prepare("SELECT generation,status,definition FROM clank_source_search_indexes WHERE name=?").get(binding.name);
-        if (current?.generation !== generation || current.status !== "ready" || current.definition !== JSON.stringify(binding)) throw new BackendActionError(503, "SEARCH_SOURCE_UNAVAILABLE", "Source-search index is detached or rebuilding.");
+        if (current?.generation !== generation || current.status !== "ready" || current.definition !== bindingDefinition) throw new BackendActionError(503, "SEARCH_SOURCE_UNAVAILABLE", "Source-search index is detached or rebuilding.");
       }
       // This bound concerns the entire scope, independent of search terms or
       // match visibility. Never truncate a raw match list before checking ACLs.
@@ -122,36 +219,46 @@ export async function openSearch(options: Omit<SearchOptions, "source" | "browsi
       const terms = [...new Set(words.map(searchFold))];
       if (!terms.length || terms.length > 10) return featureInput("Search requires 1–10 words.");
       const expression = words.map(term => `"${term.replaceAll('"', '""')}"`).join(" AND ");
-      const rows = native.prepare(`SELECT rowid, scope, id FROM ${fts} WHERE ${fts} MATCH ? AND ${indexClause}scope = ? ORDER BY rowid LIMIT ?`).all(expression, ...indexParameters, input.scope, scopeMaximum);
-      const authorized: SearchHit[] = [];
-      const acceptedIds = new Set<string>();
+      const scorer = compileTerms(terms);
+      const inlineFetch = !options.authorizeRecord;
+      const rows = native.prepare(
+        inlineFetch
+          ? `SELECT rowid, scope, id, title, body${binding ? ", source_version" : ""} FROM ${fts} WHERE ${fts} MATCH ? AND ${indexClause}scope = ? ORDER BY rowid LIMIT ?`
+          : `SELECT rowid, scope, id FROM ${fts} WHERE ${fts} MATCH ? AND ${indexClause}scope = ? ORDER BY rowid LIMIT ?`,
+      ).all(expression, ...indexParameters, input.scope, scopeMaximum);
+      const readRecord = inlineFetch ? undefined : native.prepare(`SELECT scope,id,title,body${binding ? ",source_version" : ""} FROM ${fts} WHERE rowid = ?`);
+      const authorized: Array<{ id: string; title: string; body: string; score: number }> = [];
+      const acceptedIds = binding ? new Set<string>() : undefined;
       let scannedBytes = 0, byteLimit = false, candidateLimit = false;
-      for (const row of rows) {
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
         if (options.authorizeRecord) {
           const allowed = options.authorizeRecord(context as any, row as unknown as Pick<SearchRecord, "scope" | "id">);
           if (allowed !== true) { void Promise.resolve(allowed).catch(() => undefined); continue; }
         }
-        const record = native.prepare(`SELECT scope,id,title,body${binding ? ",source_version" : ""} FROM ${fts} WHERE rowid = ?`).get(row.rowid) as unknown as SearchRecord & { source_version?: number };
+        const record = (inlineFetch ? row : readRecord!.get(row.rowid)) as unknown as SearchRecord & { source_version?: number };
         if (binding) {
           const source = context.db.table(binding.table).get(record.id as any) as Record<string, unknown> | null;
           if (!source || source._version !== Number(record.source_version) || source[binding.title] !== record.title || source[binding.body] !== record.body
             || (binding.scope === "owner" ? source._ownerId : source[binding.scope.field]) !== record.scope) continue;
-          if (acceptedIds.has(record.id)) continue;
+          if (acceptedIds!.has(record.id)) continue;
         }
         if (authorized.length === maximum) { candidateLimit = true; break; }
         scannedBytes += record.title.length * 2 + record.body.length * 2;
         if (scannedBytes > 16 * 1024 * 1024) { byteLimit = true; break; }
         // Never use global BM25 statistics: inaccessible documents cannot influence scores.
-        const title = searchFold(record.title), body = searchFold(record.body);
-        let score = 0;
-        for (const term of terms) { score += title.split(term).length * 4 - 4; score += body.split(term).length - 1; }
-        const match = Math.min(...terms.map(term => body.indexOf(term)).filter(index => index >= 0));
-        const position = Number.isFinite(match) ? Math.max(0, originalOffset(record.body, match) - 60) : 0;
-        authorized.push({ id: record.id, title: record.title, snippet: record.body.slice(position, position + 240), score });
-        acceptedIds.add(record.id);
+        const score = scoreRawDocument(record.title, record.body, scorer);
+        authorized.push({ id: record.id, title: record.title, body: record.body, score });
+        if (acceptedIds) acceptedIds.add(record.id);
       }
       authorized.sort((left, right) => right.score - left.score || searchOrder(left.id, right.id));
-      return { hits: authorized.slice(0, input.limit), total: authorized.length, truncated: byteLimit || candidateLimit || authorized.length > input.limit };
+      const limit = Math.min(input.limit, authorized.length);
+      const hits: SearchHit[] = new Array(limit);
+      for (let i = 0; i < limit; i++) {
+        const hit = authorized[i]!;
+        hits[i] = { id: hit.id, title: hit.title, snippet: buildSnippet(hit.body, scorer), score: hit.score };
+      }
+      return { hits, total: authorized.length, truncated: byteLimit || candidateLimit || authorized.length > input.limit };
     } }),
     ...(browsingConfig ? {
       browse: query({ args: { scope: s.string({ min: 1, max: 200 }), definition: s.string({ max: 8000 }), limit: s.number({ integer: true, min: 1, max: 100 }), cursor: s.optional(s.string({ max: 2000 })) }, agent: false, handler: (context, input) => browsing!.browse(context, input) }),
@@ -186,7 +293,7 @@ export async function openSearch(options: Omit<SearchOptions, "source" | "browsi
     handle: request => runtime.handle(request),
     upsert(record) {
       validate(record.scope, record.id);
-      if (typeof record.title !== "string" || typeof record.body !== "string" || new TextEncoder().encode(record.title).length > 1000 || new TextEncoder().encode(record.body).length > 1024 * 1024) throw new RangeError("Search title/body exceed 1 KiB/1 MiB limits.");
+      if (typeof record.title !== "string" || typeof record.body !== "string" || utf8Length(record.title) > 1000 || utf8Length(record.body) > 1024 * 1024) throw new RangeError("Search title/body exceed 1 KiB/1 MiB limits.");
       native.transaction(changes => {
         const existing = native.prepare("SELECT rowid FROM clank_search_fts WHERE scope = ? AND id = ? LIMIT 1").get(record.scope, record.id);
         if (!existing && Number(native.prepare("SELECT count(*) AS count FROM clank_search_fts WHERE scope = ?").get(record.scope)?.count ?? 0) >= scopeMaximum) throw new RangeError("Search scope exceeds its configured record capacity.");
@@ -331,19 +438,29 @@ function createSearchBrowsing(native: SQLiteInternal, binding: SQLiteSearchBindi
         const words = [...new Set(definition.text.match(/[\p{L}\p{N}\p{M}_]+/gu) ?? [])], terms = [...new Set(words.map(searchFold))];
         if (definition.text && (!terms.length || terms.length > 10)) return featureInput("Search requires 1–10 words, or empty text to browse.");
         const expression = words.map(word => `"${word.replaceAll('"', '""')}"`).join(" AND ");
+        const scorer = compileTerms(terms);
         const matches = native.prepare(`SELECT rowid,id,source_version FROM ${SOURCE_SEARCH_FTS} WHERE ${expression ? `${SOURCE_SEARCH_FTS} MATCH ? AND ` : ""}index_name=? AND scope=? ORDER BY rowid LIMIT ?`).all(...(expression ? [expression] : []), binding.name, input.scope, scopeMaximum);
-        const hits: SearchHit[] = [], versions: unknown[] = [], maps = config.fields.map(() => new Map<string, { value: SearchFacetValue; count: number }>()), ids = new Set<string>();
+        const sizeStmt = native.prepare(`SELECT length(CAST(_data AS BLOB)) AS bytes,_version FROM ${sourceSearchTable(binding)} WHERE _id=? AND ${binding.scope === "owner" ? "_owner_id=?" : "json_extract(_data,?)=?"}`);
+        const projStmt = native.prepare(`SELECT title,body FROM ${SOURCE_SEARCH_FTS} WHERE rowid=?`);
+        const scopeField = binding.scope === "owner" ? null : binding.scope.field;
+        const scopePath = scopeField ? `$.${scopeField}` : "";
+        const filterIndexes = definition.filters.map(filter => ({ idx: config.fields.indexOf(filter.field), value: filter.value }));
+        const table = context.db.table(binding.table);
+        const byTitle = definition.sort === "title";
+        const hits: Array<{ id: string; title: string; body: string; score: number; sortTitle: string }> = [];
+        const versions: unknown[] = [], maps = config.fields.map(() => new Map<string, { value: SearchFacetValue; count: number }>()), ids = new Set<string>();
         let examined = 0, bytes = 0;
-        for (const match of matches) {
+        for (let i = 0; i < matches.length; i++) {
+          const match = matches[i]!;
           const id = String(match.id);
           if (options.authorizeRecord) { const allowed = options.authorizeRecord(context, { scope: input.scope, id }); if (allowed !== true) { void Promise.resolve(allowed).catch(() => undefined); continue; } }
           if (ids.has(id)) continue;
-          const size = native.prepare(`SELECT length(CAST(_data AS BLOB)) AS bytes,_version FROM ${sourceSearchTable(binding)} WHERE _id=? AND ${binding.scope === "owner" ? "_owner_id=?" : "json_extract(_data,?)=?"}`).get(id, ...(binding.scope === "owner" ? [input.scope] : [`$.${binding.scope.field}`, input.scope]));
+          const size = scopeField ? sizeStmt.get(id, scopePath, input.scope) : sizeStmt.get(id, input.scope);
           if (!size || size._version !== Number(match.source_version)) continue;
           if (!Number.isSafeInteger(size.bytes) || Number(size.bytes) < 0 || ++examined > maximum || (bytes += Number(size.bytes)) > 16 * 1024 * 1024) searchCapacity();
-          const source = context.db.table(binding.table).get(id as any) as Record<string, unknown> | null;
-          if (!source || source._version !== Number(match.source_version) || (binding.scope === "owner" ? source._ownerId : source[binding.scope.field]) !== input.scope) continue;
-          const projected = native.prepare(`SELECT title,body FROM ${SOURCE_SEARCH_FTS} WHERE rowid=?`).get(match.rowid)!;
+          const source = table.get(id as any) as Record<string, unknown> | null;
+          if (!source || source._version !== Number(match.source_version) || (scopeField ? source[scopeField] : source._ownerId) !== input.scope) continue;
+          const projected = projStmt.get(match.rowid)!;
           if (source[binding.title] !== projected.title || source[binding.body] !== projected.body) continue;
           ids.add(id); versions.push([id, source._version]);
           const values = config.fields.map(field => {
@@ -351,14 +468,15 @@ function createSearchBrowsing(native: SQLiteInternal, binding: SQLiteSearchBindi
             if (value !== null && typeof value !== "boolean" && !(typeof value === "number" && Number.isFinite(value)) && !(typeof value === "string" && value.length <= 200)) throw new BackendActionError(503, "SEARCH_FACET_UNAVAILABLE", "Source facet exceeds its declared scalar value bounds.");
             return value as SearchFacetValue;
           });
-          if (!definition.filters.every(filter => values[config.fields.indexOf(filter.field)] === filter.value)) continue;
-          const title = searchFold(String(projected.title)), body = searchFold(String(projected.body)); let score = 0;
-          for (const term of terms) { score += title.split(term).length * 4 - 4; score += body.split(term).length - 1; }
-          const matchOffset = Math.min(...terms.map(term => body.indexOf(term)).filter(offset => offset >= 0)), position = Number.isFinite(matchOffset) ? Math.max(0, originalOffset(String(projected.body), matchOffset) - 60) : 0;
-          hits.push({ id, title: String(projected.title), snippet: String(projected.body).slice(position, position + 240), score });
-          values.forEach((value, offset) => { const key = JSON.stringify(value), map = maps[offset]!, prior = map.get(key); if (prior) prior.count++; else { if (map.size >= 100) searchCapacity(); map.set(key, { value, count: 1 }); } });
+          let filtered = false;
+          for (let f = 0; f < filterIndexes.length; f++) if (values[filterIndexes[f]!.idx] !== filterIndexes[f]!.value) { filtered = true; break; }
+          if (filtered) continue;
+          const rawTitle = String(projected.title), rawBody = String(projected.body);
+          const score = scoreRawDocument(rawTitle, rawBody, scorer);
+          hits.push({ id, title: rawTitle, body: rawBody, score, sortTitle: byTitle ? (isAscii(rawTitle) ? rawTitle.toLowerCase() : rawTitle.normalize("NFC").toLowerCase()) : "" });
+          for (let offset = 0; offset < values.length; offset++) { const value = values[offset]!, key = JSON.stringify(value), map = maps[offset]!, prior = map.get(key); if (prior) prior.count++; else { if (map.size >= 100) searchCapacity(); map.set(key, { value, count: 1 }); } }
         }
-        hits.sort((left, right) => (definition.sort === "title" ? searchOrder(left.title.normalize("NFC").toLowerCase(), right.title.normalize("NFC").toLowerCase()) : right.score - left.score) || searchOrder(left.id, right.id));
+        hits.sort((left, right) => (byTitle ? searchOrder(left.sortTitle, right.sortTitle) : right.score - left.score) || searchOrder(left.id, right.id));
         const facets = config.fields.map((field, offset) => ({ field, values: [...maps[offset]!.entries()].sort(([left], [right]) => searchOrder(left, right)).map(([, value]) => value) }));
         const stamp = hash([owner, input.scope, declaration, revision, definition, versions, facets]);
         let start = 0;
@@ -368,7 +486,9 @@ function createSearchBrowsing(native: SQLiteInternal, binding: SQLiteSearchBindi
           if (cursor.stamp !== stamp) searchConflict("Search index, policy, definition or visible records changed; start again.");
           const offset = hits.findIndex(hit => hit.id === cursor.after); if (offset < 0) searchConflict("Search page anchor is no longer available."); start = offset + 1;
         }
-        const page = hits.slice(start, start + input.limit), nextCursor = start + page.length < hits.length ? encodeURIComponent(JSON.stringify({ protocol: 1, stamp, after: page.at(-1)!.id })) : null;
+        const slice = hits.slice(start, start + input.limit);
+        const page: SearchHit[] = slice.map(hit => ({ id: hit.id, title: hit.title, snippet: buildSnippet(hit.body, scorer), score: hit.score }));
+        const nextCursor = start + page.length < hits.length ? encodeURIComponent(JSON.stringify({ protocol: 1, stamp, after: page.at(-1)!.id })) : null;
         return { hits: page, total: hits.length, facets, nextCursor, revision };
     },
     saved(context: BrowsingContext, scope: string): readonly SavedSearch[] {
