@@ -538,7 +538,7 @@ export function store<T extends object>(initial: T): T {
     get(t, k, rec) {
       if (k === STORE) return true;
       if (k === RAW) return t;
-      if (arr && k === Symbol.iterator && Reflect.get(t, k, rec) === Array.prototype[k]) return arrIter;
+      if (arr && k === Symbol.iterator && Reflect.get(t, k, rec) === Array.prototype[Symbol.iterator]) return arrIter;
       let e = sigs.get(k);
       if (!e) sigs.set(k, e = new ReactiveSignal<unknown>(Reflect.get(t, k, rec)));
       return wrap(e.get());
