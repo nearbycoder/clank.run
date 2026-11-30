@@ -431,6 +431,98 @@ export const s = {
     const safeKeys = keys.every((key) => !(key in Object.prototype));
     const allFast = !hasProtoKey && safeKeys && memberFasts.every((fn) => fn !== undefined);
     const keyCount = keys.length;
+    const isPlainObj = (v: unknown): v is Record<string, unknown> => {
+      if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+      const p = Object.getPrototypeOf(v);
+      return p === Object.prototype || p === null;
+    };
+    const fieldCheck = (kind: number, fn: FastValidator): FastValidator =>
+      kind === 1 ? (v) => typeof v === "string" ? v : FAST_FAIL
+      : kind === 2 ? (v) => typeof v === "number" && Number.isFinite(v) ? v : FAST_FAIL
+      : kind === 3 ? (v) => typeof v === "boolean" ? v : FAST_FAIL
+      : fn;
+    const buildStrictFast = (): FastValidator | undefined => {
+      if (loose || keyCount < 1 || keyCount > 6) return undefined;
+      const cf = memberFasts.map((fn, i) => fieldCheck(memberKinds[i]!, fn!));
+      if (keyCount === 1) {
+        const k0 = keys[0]!, f0 = cf[0]!;
+        return (input) => {
+          if (!isPlainObj(input)) return FAST_FAIL;
+          const v0 = input[k0]; if (v0 === undefined) return FAST_FAIL;
+          const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+          let c = 0; for (const _ in input) c++;
+          return c === 1 ? { [k0]: r0 } : FAST_FAIL;
+        };
+      }
+      if (keyCount === 2) {
+        const k0 = keys[0]!, k1 = keys[1]!, f0 = cf[0]!, f1 = cf[1]!;
+        return (input) => {
+          if (!isPlainObj(input)) return FAST_FAIL;
+          const v0 = input[k0], v1 = input[k1];
+          if (v0 === undefined || v1 === undefined) return FAST_FAIL;
+          const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+          const r1 = f1(v1); if (r1 === FAST_FAIL) return FAST_FAIL;
+          let c = 0; for (const _ in input) c++;
+          return c === 2 ? { [k0]: r0, [k1]: r1 } : FAST_FAIL;
+        };
+      }
+      if (keyCount === 3) {
+        const k0 = keys[0]!, k1 = keys[1]!, k2 = keys[2]!, f0 = cf[0]!, f1 = cf[1]!, f2 = cf[2]!;
+        return (input) => {
+          if (!isPlainObj(input)) return FAST_FAIL;
+          const v0 = input[k0], v1 = input[k1], v2 = input[k2];
+          if (v0 === undefined || v1 === undefined || v2 === undefined) return FAST_FAIL;
+          const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+          const r1 = f1(v1); if (r1 === FAST_FAIL) return FAST_FAIL;
+          const r2 = f2(v2); if (r2 === FAST_FAIL) return FAST_FAIL;
+          let c = 0; for (const _ in input) c++;
+          return c === 3 ? { [k0]: r0, [k1]: r1, [k2]: r2 } : FAST_FAIL;
+        };
+      }
+      if (keyCount === 4) {
+        const k0 = keys[0]!, k1 = keys[1]!, k2 = keys[2]!, k3 = keys[3]!, f0 = cf[0]!, f1 = cf[1]!, f2 = cf[2]!, f3 = cf[3]!;
+        return (input) => {
+          if (!isPlainObj(input)) return FAST_FAIL;
+          const v0 = input[k0], v1 = input[k1], v2 = input[k2], v3 = input[k3];
+          if (v0 === undefined || v1 === undefined || v2 === undefined || v3 === undefined) return FAST_FAIL;
+          const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+          const r1 = f1(v1); if (r1 === FAST_FAIL) return FAST_FAIL;
+          const r2 = f2(v2); if (r2 === FAST_FAIL) return FAST_FAIL;
+          const r3 = f3(v3); if (r3 === FAST_FAIL) return FAST_FAIL;
+          let c = 0; for (const _ in input) c++;
+          return c === 4 ? { [k0]: r0, [k1]: r1, [k2]: r2, [k3]: r3 } : FAST_FAIL;
+        };
+      }
+      if (keyCount === 5) {
+        const k0 = keys[0]!, k1 = keys[1]!, k2 = keys[2]!, k3 = keys[3]!, k4 = keys[4]!, f0 = cf[0]!, f1 = cf[1]!, f2 = cf[2]!, f3 = cf[3]!, f4 = cf[4]!;
+        return (input) => {
+          if (!isPlainObj(input)) return FAST_FAIL;
+          const v0 = input[k0], v1 = input[k1], v2 = input[k2], v3 = input[k3], v4 = input[k4];
+          if (v0 === undefined || v1 === undefined || v2 === undefined || v3 === undefined || v4 === undefined) return FAST_FAIL;
+          const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+          const r1 = f1(v1); if (r1 === FAST_FAIL) return FAST_FAIL;
+          const r2 = f2(v2); if (r2 === FAST_FAIL) return FAST_FAIL;
+          const r3 = f3(v3); if (r3 === FAST_FAIL) return FAST_FAIL;
+          const r4 = f4(v4); if (r4 === FAST_FAIL) return FAST_FAIL;
+          let c = 0; for (const _ in input) c++;
+          return c === 5 ? { [k0]: r0, [k1]: r1, [k2]: r2, [k3]: r3, [k4]: r4 } : FAST_FAIL;
+        };
+      }
+      const k0 = keys[0]!, k1 = keys[1]!, k2 = keys[2]!, k3 = keys[3]!, k4 = keys[4]!, k5 = keys[5]!, f0 = cf[0]!, f1 = cf[1]!, f2 = cf[2]!, f3 = cf[3]!, f4 = cf[4]!, f5 = cf[5]!;
+      return (input) => {
+        if (!isPlainObj(input)) return FAST_FAIL;
+        const v0 = input[k0], v1 = input[k1], v2 = input[k2], v3 = input[k3], v4 = input[k4], v5 = input[k5];
+        if (v0 === undefined || v1 === undefined || v2 === undefined || v3 === undefined || v4 === undefined || v5 === undefined) return FAST_FAIL;
+        const r0 = f0(v0); if (r0 === FAST_FAIL) return FAST_FAIL;
+        const r1 = f1(v1); if (r1 === FAST_FAIL) return FAST_FAIL;
+        const r2 = f2(v2); if (r2 === FAST_FAIL) return FAST_FAIL;
+        const r3 = f3(v3); if (r3 === FAST_FAIL) return FAST_FAIL;
+        const r4 = f4(v4); if (r4 === FAST_FAIL) return FAST_FAIL;
+        const r5 = f5(v5); if (r5 === FAST_FAIL) return FAST_FAIL;
+        let c = 0; for (const _ in input) c++;
+        return c === 6 ? { [k0]: r0, [k1]: r1, [k2]: r2, [k3]: r3, [k4]: r4, [k5]: r5 } : FAST_FAIL;
+      };
+    };
     const fast: FastValidator | undefined = allFast
       ? keyCount === 0
         ? (input) => {
@@ -439,7 +531,7 @@ export const s = {
             if (!loose) { for (const _ in output) return FAST_FAIL; }
             return output;
           }
-        : (input) => {
+        : buildStrictFast() ?? ((input) => {
             if (!input || typeof input !== "object" || Array.isArray(input)) return FAST_FAIL;
             const source = input as Record<string, unknown>;
             const output: Record<string, unknown> = { ...source };
@@ -472,7 +564,7 @@ export const s = {
               if (ownCount !== matched) return FAST_FAIL;
             }
             return output;
-          }
+          })
       : undefined;
     return schemaValue((input, path) => {
       if (!input || typeof input !== "object" || Array.isArray(input)) return issue(path, "Expected an object.", "object", input);

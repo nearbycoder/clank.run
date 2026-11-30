@@ -3,11 +3,14 @@ import { useDirection } from "./ui-composition.ts";
 import { type FieldController } from "./ui-fields.ts";
 import {
   createControllableState,
+  createPartPresence,
   createTypeahead,
   createUiManifest,
   findCollectionIndex,
   getCollectionNavigationIntent,
   mergeProps,
+  mountPartUse,
+  readUiBoolean as readBoolean,
   type ChangeDetails,
   type Direction,
   type UiManifest,
@@ -1461,7 +1464,7 @@ function lastEnabled<Value>(items: readonly SelectionItem<Value>[]): number { fo
 function itemId(id: string, index: number): string { return `${id}-item-${index}`; }
 function groupId(id: string, name: string): string { return `${id}-group-${name.replace(/[^A-Za-z0-9_-]+/g, "-")}`; }
 function requireId(value: string, component: string): string { const id = value?.trim(); if (!id || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) throw new TypeError(`${component} requires a valid id.`); return id; }
-function readBoolean(value: boolean | (() => boolean)): boolean { return typeof value === "function" ? Boolean(value()) : Boolean(value); }
+
 function serializeValue<Value>(value: Value, serialize?: (value: Value) => string): string {
   let serialized: unknown;
   if (serialize) serialized = serialize(value);
@@ -1610,37 +1613,7 @@ function containsSelectionFocus(container: HTMLElement | null, target: EventTarg
   }
 }
 
-function createPartPresence(name: string): {
-  present: Computed<boolean>;
-  register(): (element?: Element) => Cleanup;
-} {
-  const registrations = signal(0, { name });
-  const present = computed(() => registrations.value > 0, { name: `${name}.present` });
-  return {
-    present,
-    register() {
-      registrations.value = registrations.peek() + 1;
-      let reservationAvailable = true;
-      return () => {
-        if (reservationAvailable) reservationAvailable = false;
-        else registrations.value = registrations.peek() + 1;
-        let active = true;
-        return () => {
-          if (!active) return;
-          active = false;
-          registrations.value = Math.max(0, registrations.peek() - 1);
-        };
-      };
-    },
-  };
-}
 
-function mountPartUse(part: Record<string, unknown> | undefined, element: Element): Cleanup | undefined {
-  const use = part?.use;
-  if (typeof use !== "function") return undefined;
-  const cleanup = (use as (element: Element) => void | Cleanup)(element);
-  return typeof cleanup === "function" ? cleanup : undefined;
-}
 
 function readStringPartProp(part: Record<string, unknown> | undefined, key: string): string | undefined {
   return readStringProp(part?.[key]);

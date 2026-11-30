@@ -1,8 +1,8 @@
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build as buildFramework } from "../scripts/build.mjs";
+import { build as buildFramework, filesUnder, writeFileAtomically as writeAtomically } from "../scripts/build.mjs";
 import { compile } from "../scripts/compiler.mjs";
 import { groups } from "./content-manifest.mjs";
 import { browserAssetCopies } from "./browser-assets.mjs";
@@ -13,29 +13,6 @@ const sourceRoot = join(siteRoot, "src");
 const outputRoot = join(siteRoot, "dist");
 const contentRoot = join(siteRoot, "content");
 const vendorRoot = join(siteRoot, "vendor");
-let temporaryFile = 0;
-
-async function filesUnder(directory) {
-  const output = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) output.push(...await filesUnder(path));
-    else if (entry.isSymbolicLink()) throw new Error(`Symbolic links are not supported: ${path}`);
-    else output.push(path);
-  }
-  return output;
-}
-
-async function writeAtomically(path, contents) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.clank-docs-${process.pid}-${temporaryFile++}`;
-  try {
-    await writeFile(temporary, contents);
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
 
 function plainText(markdown) {
   return markdown
@@ -84,7 +61,7 @@ await Promise.all([
   mkdir(vendorRoot, { recursive: true })
 ]);
 
-for (const path of await filesUnder(sourceRoot)) {
+await Promise.all((await filesUnder(sourceRoot)).map(async (path) => {
   const target = join(outputRoot, relative(sourceRoot, path));
   if (/\.tsx?$/u.test(path)) {
     await writeAtomically(
@@ -97,34 +74,38 @@ for (const path of await filesUnder(sourceRoot)) {
   } else {
     await writeAtomically(target, await readFile(path));
   }
-}
+}));
 
-const { createClankThemeStylesheet, getClankTheme } = await import("../dist/ui-theme.js");
-const sourceStyles = await readFile(join(sourceRoot, "styles.css"), "utf8");
-await writeAtomically(join(outputRoot, "styles.css"), `${createClankThemeStylesheet([getClankTheme("clank")])}\n${sourceStyles}`);
-
-await cp(join(projectRoot, "brand"), join(outputRoot, "brand"), { recursive: true });
-await cp(join(projectRoot, "dist"), vendorRoot, { recursive: true });
-await Promise.all([
+const [{ createClankThemeStylesheet, getClankTheme }, sourceStyles] = await Promise.all([
+  import("../dist/ui-theme.js"),
+  readFile(join(sourceRoot, "styles.css"), "utf8"),
+  cp(join(projectRoot, "brand"), join(outputRoot, "brand"), { recursive: true }),
+  cp(join(projectRoot, "dist"), vendorRoot, { recursive: true }),
   cp(join(projectRoot, "package.json"), join(vendorRoot, "package.json")),
-  cp(join(projectRoot, "LICENSE"), join(vendorRoot, "LICENSE"))
+  cp(join(projectRoot, "LICENSE"), join(vendorRoot, "LICENSE")),
 ]);
+await writeAtomically(join(outputRoot, "styles.css"), `${createClankThemeStylesheet([getClankTheme("clank")])}\n${sourceStyles}`);
 
 const canonicalDocs = new Set((await readdir(join(projectRoot, "docs")))
   .filter((name) => extname(name) === ".md")
   .map((name) => `docs/${name}`));
 const listedDocs = new Set();
-const metadata = [];
+const seenSlugs = new Set();
+const docEntries = [];
 for (const group of groups) {
   for (const [slug, source] of group.entries) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(slug)) throw new Error(`Invalid documentation slug: ${slug}`);
-    if (metadata.some((entry) => entry.slug === slug)) throw new Error(`Duplicate documentation slug: ${slug}`);
+    if (seenSlugs.has(slug)) throw new Error(`Duplicate documentation slug: ${slug}`);
+    seenSlugs.add(slug);
     if (source.startsWith("docs/")) listedDocs.add(source);
-    const markdown = await readFile(join(projectRoot, source), "utf8");
-    await writeAtomically(join(contentRoot, `${slug}.md`), markdown);
-    metadata.push(documentMetadata(slug, source, markdown, group));
+    docEntries.push({ slug, source, group });
   }
 }
+const metadata = await Promise.all(docEntries.map(async ({ slug, source, group }) => {
+  const markdown = await readFile(join(projectRoot, source), "utf8");
+  await writeAtomically(join(contentRoot, `${slug}.md`), markdown);
+  return documentMetadata(slug, source, markdown, group);
+}));
 const missing = [...canonicalDocs].filter((source) => !listedDocs.has(source));
 const unknown = [...listedDocs].filter((source) => !canonicalDocs.has(source));
 if (missing.length || unknown.length) {
@@ -133,22 +114,25 @@ if (missing.length || unknown.length) {
 
 const packageJson = JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"));
 const assetHash = createHash("sha256");
-for (const directory of [outputRoot, contentRoot, vendorRoot]) {
-  for (const path of (await filesUnder(directory)).sort()) {
-    assetHash.update(relative(siteRoot, path));
-    assetHash.update(await readFile(path));
+const dirFileLists = await Promise.all([outputRoot, contentRoot, vendorRoot].map(async (dir) => (await filesUnder(dir)).sort()));
+const allAssetPaths = dirFileLists.flat();
+const allAssetBuffers = await Promise.all(allAssetPaths.map((p) => readFile(p)));
+const moduleSources = new Map();
+for (let i = 0; i < allAssetPaths.length; i++) {
+  const p = allAssetPaths[i];
+  const buf = allAssetBuffers[i];
+  assetHash.update(relative(siteRoot, p));
+  assetHash.update(buf);
+  if (i < dirFileLists[0].length && p.endsWith(".js")) {
+    moduleSources.set(relative(outputRoot, p), buf.toString("utf8"));
   }
 }
 const assetVersion = assetHash.digest("hex").slice(0, 16);
-const moduleSources = new Map();
-for (const path of await filesUnder(outputRoot)) {
-  if (path.endsWith(".js")) moduleSources.set(relative(outputRoot, path), await readFile(path, "utf8"));
-}
 const browserAssets = { [`styles.${assetVersion}.css`]: "styles.css" };
-for (const copy of browserAssetCopies(moduleSources, assetVersion)) {
+await Promise.all(browserAssetCopies(moduleSources, assetVersion).map((copy) => {
   browserAssets[copy.asset] = copy.filename;
-  await writeAtomically(join(outputRoot, copy.filename), copy.source);
-}
+  return writeAtomically(join(outputRoot, copy.filename), copy.source);
+}));
 await writeAtomically(join(contentRoot, "manifest.json"), `${JSON.stringify({
   protocol: "clank-docs/1",
   frameworkVersion: packageJson.version,

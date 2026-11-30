@@ -31,18 +31,20 @@ export function compile(source, options = {}) {
   }
   // Match each quoted specifier once. Searching for a .ts extension inside an
   // open-ended quoted region repeatedly backtracked on hostile editor input.
-  javascript = javascript.replace(
-    /(\bfrom\s+|\bimport\s*(?:\(\s*)?)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g,
-    (match, prefix, literal) => {
-      const specifier = literal.slice(1, -1);
-      const suffixAt = specifier.search(/[?#]/u);
-      const pathname = suffixAt < 0 ? specifier : specifier.slice(0, suffixAt);
-      const suffix = suffixAt < 0 ? "" : specifier.slice(suffixAt);
-      const extensionLength = pathname.endsWith(".tsx") ? 4 : pathname.endsWith(".ts") ? 3 : 0;
-      if (!extensionLength) return match;
-      return `${prefix}${literal[0]}${pathname.slice(0, -extensionLength)}.js${suffix}${literal[0]}`;
-    },
-  );
+  if (javascript.includes(".ts")) {
+    javascript = javascript.replace(
+      /(\bfrom\s+|\bimport\s*(?:\(\s*)?)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g,
+      (match, prefix, literal) => {
+        const specifier = literal.slice(1, -1);
+        const suffixAt = specifier.search(/[?#]/u);
+        const pathname = suffixAt < 0 ? specifier : specifier.slice(0, suffixAt);
+        const suffix = suffixAt < 0 ? "" : specifier.slice(suffixAt);
+        const extensionLength = pathname.endsWith(".tsx") ? 4 : pathname.endsWith(".ts") ? 3 : 0;
+        if (!extensionLength) return match;
+        return `${prefix}${literal[0]}${pathname.slice(0, -extensionLength)}.js${suffix}${literal[0]}`;
+      },
+    );
+  }
   return javascript;
 
   function emit(mode) {
@@ -60,17 +62,27 @@ export function compile(source, options = {}) {
 // separator between tokens and every newline, including ASI-sensitive ones.
 // Whitespace-only runtime literal lines match the source and remain untouched.
 function compactErasedPadding(source, javascript) {
-  if (source.length !== javascript.length) return javascript;
+  const len = javascript.length;
+  if (source.length !== len) return javascript;
   const parts = [];
   let copied = 0;
-  for (let index = 0; index < javascript.length; index++) {
-    if (javascript[index] !== " " && javascript[index] !== "\t") continue;
+  for (let index = 0; index < len; index++) {
+    const c = javascript.charCodeAt(index);
+    if (c !== 32 && c !== 9) continue;
     let end = index + 1;
-    while (end < javascript.length && (javascript[end] === " " || javascript[end] === "\t")) end++;
-    if (source.slice(index, end) !== javascript.slice(index, end)) {
-      const blankLine = (index === 0 || javascript[index - 1] === "\n")
-        && (end === javascript.length || javascript[end] === "\n"
-          || javascript[end] === "\r" && javascript[end + 1] === "\n");
+    while (end < len) {
+      const nc = javascript.charCodeAt(end);
+      if (nc !== 32 && nc !== 9) break;
+      end++;
+    }
+    let differs = false;
+    for (let k = index; k < end; k++) {
+      if (source.charCodeAt(k) !== javascript.charCodeAt(k)) { differs = true; break; }
+    }
+    if (differs) {
+      const blankLine = (index === 0 || javascript.charCodeAt(index - 1) === 10)
+        && (end === len || javascript.charCodeAt(end) === 10
+          || (javascript.charCodeAt(end) === 13 && javascript.charCodeAt(end + 1) === 10));
       parts.push(javascript.slice(copied, index), blankLine ? "" : " ");
       copied = end;
     }

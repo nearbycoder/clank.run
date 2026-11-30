@@ -7,6 +7,7 @@ import {
 } from "./core.ts";
 import { useCspNonce, useDirection } from "./ui-composition.ts";
 import {
+  createPartPresence as createToastPartPresence,
   createUiManifest,
   resolveDirection,
   type Direction,
@@ -1660,31 +1661,6 @@ export function createToastProvider(options: ToastProviderOptions = {}): ToastPr
     },
   };
   return controller;
-}
-
-function createToastPartPresence(name: string): {
-  present: Computed<boolean>;
-  register(): (element?: Element) => Cleanup;
-} {
-  const registrations = signal(0, { name });
-  const present = computed(() => registrations.value > 0, { name: `${name}.present` });
-  return {
-    present,
-    register() {
-      registrations.value = registrations.peek() + 1;
-      let reservationAvailable = true;
-      return () => {
-        if (reservationAvailable) reservationAvailable = false;
-        else registrations.value = registrations.peek() + 1;
-        let active = true;
-        return () => {
-          if (!active) return;
-          active = false;
-          registrations.value = Math.max(0, registrations.peek() - 1);
-        };
-      };
-    },
-  };
 }
 
 function toastPartPresence(

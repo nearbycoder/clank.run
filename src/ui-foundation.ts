@@ -755,7 +755,8 @@ export function dataState(
   return output;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+/** @internal Shared plain-record guard across Clank UI component modules. */
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
@@ -1059,4 +1060,65 @@ function normalizeSearchText(value: string): string {
 
 function isPrintableKey(key: string): boolean {
   return typeof key === "string" && [...key].length === 1 && key >= " ";
+}
+
+/** @internal Shared ID validator across Clank UI component modules. */
+export function requireUiId(value: string, kind: string): string {
+  const id = String(value ?? "").trim();
+  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) {
+    throw new TypeError(`${kind} id must start with a letter and contain only letters, numbers, _, ., :, or -.`);
+  }
+  return id;
+}
+
+/** @internal Shared boolean readable evaluator across Clank UI component modules. */
+export function readUiBoolean(value: boolean | (() => boolean) | undefined): boolean {
+  return typeof value === "function" ? Boolean(value()) : Boolean(value);
+}
+
+/** @internal Shared part mount-presence counter across Clank UI component modules. */
+export function createPartPresence(name: string): {
+  present: Computed<boolean>;
+  register(): (element?: Element) => Cleanup;
+} {
+  const registrations = signal(0, { name });
+  const present = computed(() => registrations.value > 0, { name: `${name}.present` });
+  return {
+    present,
+    register() {
+      registrations.value = registrations.peek() + 1;
+      let reservationAvailable = true;
+      return () => {
+        if (reservationAvailable) reservationAvailable = false;
+        else registrations.value = registrations.peek() + 1;
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          registrations.value = Math.max(0, registrations.peek() - 1);
+        };
+      };
+    },
+  };
+}
+
+/** @internal Shared part `use` hook invoker across Clank UI component modules. */
+export function mountPartUse(part: Record<string, unknown> | undefined, element: Element): Cleanup | undefined {
+  const use = part?.use;
+  if (typeof use !== "function") return undefined;
+  const cleanup = (use as (element: Element) => void | Cleanup)(element);
+  return typeof cleanup === "function" ? cleanup : undefined;
+}
+
+/** @internal Shared agent metadata prop builder across Clank UI component modules. */
+export function uiAgentProps(options: {
+  agentId?: string;
+  agentLabel?: string;
+  agentDescription?: string;
+}): Record<string, string> {
+  return {
+    ...(options.agentId ? { agentId: options.agentId } : {}),
+    ...(options.agentLabel ? { agentLabel: options.agentLabel } : {}),
+    ...(options.agentDescription ? { agentDescription: options.agentDescription } : {}),
+  };
 }

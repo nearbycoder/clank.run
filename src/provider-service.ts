@@ -3114,24 +3114,6 @@ async function atomicWriteJson(
   }
 }
 
-async function ensurePrivateDirectory(
-  fs: NodeFs,
-  directory: string,
-  label: string,
-): Promise<void> {
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const stats = await fs.lstat(directory);
-  if (
-    stats.isSymbolicLink()
-    || !stats.isDirectory()
-    || !ownedByCurrentUser(stats)
-  ) {
-    throw new Error(`${label} must be an owner-controlled real directory.`);
-  }
-  await fs.chmod(directory, 0o700);
-  await privateDirectory(fs, directory, label);
-}
-
 async function privateDirectory(
   fs: NodeFs,
   directory: string,
@@ -3279,16 +3261,6 @@ function nodeCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
     ? String((error as { code?: unknown }).code)
     : undefined;
-}
-
-async function nodeFs(): Promise<NodeFs> {
-  const name = "node:fs/promises";
-  return import(name) as unknown as Promise<NodeFs>;
-}
-
-async function nodePath(): Promise<NodePath> {
-  const name = "node:path";
-  return import(name) as unknown as Promise<NodePath>;
 }
 
 const sourceIngressOwners = new WeakSet<object>();

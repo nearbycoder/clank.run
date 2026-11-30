@@ -530,30 +530,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
       return manifests.length;
     },
     start(intervalMs) {
-      if (closed) throw new Error("Backup manager is closed.");
-      const interval = integerRange(intervalMs, "intervalMs", 60_000, Number.MAX_SAFE_INTEGER);
-      const stop = () => {
-        if (timer) clearTimeout(timer);
-        timer = undefined;
-      };
-      if (timer) return stop;
-      const scheduleNext = (remaining: number) => {
-        const step = Math.min(remaining, 2_147_483_647);
-        timer = setTimeout(() => {
-          timer = undefined;
-          if (closed) return;
-          const left = remaining - step;
-          if (left > 0) {
-            scheduleNext(left);
-            return;
-          }
-          if (!creating) void manager.create({ reason: "scheduled" }).catch(() => undefined);
-          if (!closed) scheduleNext(interval);
-        }, step);
-        timer.unref?.();
-      };
-      scheduleNext(interval);
-      return stop;
+      return startBackupSchedule(intervalMs, () => closed, () => creating, () => manager.create({ reason: "scheduled" }), () => timer, (next) => { timer = next; });
     },
     close() {
       closed = true;
@@ -1059,66 +1036,44 @@ async function openObjectBackupManager(options: BackupManagerOptions, assertCurr
     }
   };
 
+  const runReplicatedCreate = async (
+    protectedBackupIdsInput: readonly string[] | undefined,
+    createLocal: () => Promise<BackupManifest>,
+  ): Promise<BackupManifest> => {
+    if (closed) throw new Error("Backup manager is closed.");
+    if (creating) throw new Error("A backup is already in progress.");
+    const protectedIds = protectedBackupIds(protectedBackupIdsInput);
+    creating = true;
+    const started = performance.now();
+    let backup: BackupManifest | undefined;
+    try {
+      return await mutate(async () => {
+        await synchronizeLocal();
+        backup = await createLocal();
+        await publishLocal(backup);
+        await prune(protectedIds);
+        emit({ type: "created", backupId: backup.id, durationMs: rounded(performance.now() - started) });
+        return backup;
+      });
+    } catch (error) {
+      emit({
+        type: "failed",
+        backupId: backup?.id,
+        durationMs: rounded(performance.now() - started),
+        error: safeError(error),
+      });
+      throw error;
+    } finally {
+      creating = false;
+    }
+  };
+
   const manager: BackupManager = {
-    async create(createOptions = {}) {
-      if (closed) throw new Error("Backup manager is closed.");
-      if (creating) throw new Error("A backup is already in progress.");
-      const protectedIds = protectedBackupIds(createOptions.protectedBackupIds);
-      creating = true;
-      const started = performance.now();
-      let backup: BackupManifest | undefined;
-      try {
-        return await mutate(async () => {
-          await synchronizeLocal();
-          backup = await local.create(createOptions);
-          await publishLocal(backup);
-          await prune(protectedIds);
-          emit({ type: "created", backupId: backup.id, durationMs: rounded(performance.now() - started) });
-          return backup;
-        });
-      } catch (error) {
-        emit({
-          type: "failed",
-          backupId: backup?.id,
-          durationMs: rounded(performance.now() - started),
-          error: safeError(error),
-        });
-        throw error;
-      } finally {
-        creating = false;
-      }
+    create(createOptions = {}) {
+      return runReplicatedCreate(createOptions.protectedBackupIds, () => local.create(createOptions));
     },
-    async createFromSnapshot(snapshotOptions) {
-      if (closed) throw new Error("Backup manager is closed.");
-      if (creating) throw new Error("A backup is already in progress.");
-      const protectedIds = protectedBackupIds(snapshotOptions.protectedBackupIds);
-      creating = true;
-      const started = performance.now();
-      let backup: BackupManifest | undefined;
-      try {
-        return await mutate(async () => {
-          await synchronizeLocal();
-          backup = await local.createFromSnapshot(snapshotOptions);
-          await publishLocal(backup);
-          await prune(protectedIds);
-          emit({
-            type: "created",
-            backupId: backup.id,
-            durationMs: rounded(performance.now() - started),
-          });
-          return backup;
-        });
-      } catch (error) {
-        emit({
-          type: "failed",
-          backupId: backup?.id,
-          durationMs: rounded(performance.now() - started),
-          error: safeError(error),
-        });
-        throw error;
-      } finally {
-        creating = false;
-      }
+    createFromSnapshot(snapshotOptions) {
+      return runReplicatedCreate(snapshotOptions.protectedBackupIds, () => local.createFromSnapshot(snapshotOptions));
     },
     async list() {
       if (closed) throw new Error("Backup manager is closed.");
@@ -1234,30 +1189,7 @@ async function openObjectBackupManager(options: BackupManagerOptions, assertCurr
       });
     },
     start(intervalMs) {
-      if (closed) throw new Error("Backup manager is closed.");
-      const interval = integerRange(intervalMs, "intervalMs", 60_000, Number.MAX_SAFE_INTEGER);
-      const stop = () => {
-        if (timer) clearTimeout(timer);
-        timer = undefined;
-      };
-      if (timer) return stop;
-      const scheduleNext = (remaining: number) => {
-        const step = Math.min(remaining, 2_147_483_647);
-        timer = setTimeout(() => {
-          timer = undefined;
-          if (closed) return;
-          const left = remaining - step;
-          if (left > 0) {
-            scheduleNext(left);
-            return;
-          }
-          if (!creating) void manager.create({ reason: "scheduled" }).catch(() => undefined);
-          if (!closed) scheduleNext(interval);
-        }, step);
-        timer.unref?.();
-      };
-      scheduleNext(interval);
-      return stop;
+      return startBackupSchedule(intervalMs, () => closed, () => creating, () => manager.create({ reason: "scheduled" }), () => timer, (next) => { timer = next; });
     },
     close() {
       closed = true;
@@ -1919,6 +1851,42 @@ function rounded(value: number): number {
 
 function safeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function startBackupSchedule(
+  intervalMs: number,
+  isClosed: () => boolean,
+  isCreating: () => boolean,
+  runBackup: () => Promise<unknown>,
+  getTimer: () => ReturnType<typeof setTimeout> | undefined,
+  setTimer: (timer: ReturnType<typeof setTimeout> | undefined) => void,
+): () => void {
+  if (isClosed()) throw new Error("Backup manager is closed.");
+  const interval = integerRange(intervalMs, "intervalMs", 60_000, Number.MAX_SAFE_INTEGER);
+  const stop = () => {
+    const active = getTimer();
+    if (active) clearTimeout(active);
+    setTimer(undefined);
+  };
+  if (getTimer()) return stop;
+  const scheduleNext = (remaining: number) => {
+    const step = Math.min(remaining, 2_147_483_647);
+    const next = setTimeout(() => {
+      setTimer(undefined);
+      if (isClosed()) return;
+      const left = remaining - step;
+      if (left > 0) {
+        scheduleNext(left);
+        return;
+      }
+      if (!isCreating()) void runBackup().catch(() => undefined);
+      if (!isClosed()) scheduleNext(interval);
+    }, step);
+    next.unref?.();
+    setTimer(next);
+  };
+  scheduleNext(interval);
+  return stop;
 }
 
 function nodeCode(error: unknown): string | undefined {

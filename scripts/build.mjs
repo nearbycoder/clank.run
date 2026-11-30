@@ -1,12 +1,13 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compile } from "./compiler.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let temporaryFile = 0;
+const ensuredDirs = new Set();
 
-async function filesUnder(directory) {
+export async function filesUnder(directory) {
   const output = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
@@ -17,14 +18,25 @@ async function filesUnder(directory) {
   return output;
 }
 
-async function writeFileAtomically(outputPath, contents) {
-  await mkdir(dirname(outputPath), { recursive: true });
+export async function writeFileAtomically(outputPath, contents) {
+  const dir = dirname(outputPath);
+  if (!ensuredDirs.has(dir)) {
+    await mkdir(dir, { recursive: true });
+    ensuredDirs.add(dir);
+  }
   const temporaryPath = `${outputPath}.clank-build-${process.pid}-${temporaryFile++}`;
   try {
-    await writeFile(temporaryPath, contents);
+    try {
+      await writeFile(temporaryPath, contents);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      await mkdir(dir, { recursive: true });
+      await writeFile(temporaryPath, contents);
+    }
     await rename(temporaryPath, outputPath);
-  } finally {
+  } catch (error) {
     await rm(temporaryPath, { force: true });
+    throw error;
   }
 }
 
@@ -42,6 +54,22 @@ async function compileFile(sourcePath, outputPath, options = {}) {
   await writeFileAtomically(outputPath, options.releaseLayout && !sourceMap ? compactReleaseLayout(javascript, options.preserveInteriorSpacing) : javascript);
 }
 
+const EXPRESSION_WORDS = new Set(["return", "throw", "case", "default", "extends", "delete", "void", "typeof", "new", "instanceof", "in", "yield", "await", "else", "do"]);
+const isAsciiStart = c => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95;
+const isAsciiWord = c => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 36 || c === 95;
+const isWord = character => {
+  if (!character) return false;
+  const c = character.charCodeAt(0);
+  return c < 128 ? isAsciiWord(c) : /[\p{ID_Continue}$\u200c\u200d]/u.test(character);
+};
+const isStart = character => {
+  if (!character) return false;
+  const c = character.charCodeAt(0);
+  return c < 128 ? isAsciiStart(c) : /[\p{ID_Start}$_]/u.test(character);
+};
+const isLineEndCode = c => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+const isSeparatorCode = c => c === 59 || c === 44 || c === 58 || c === 40 || c === 41 || c === 91 || c === 93 || c === 123 || c === 125;
+
 // This is deliberately private to the framework release build. Remove only
 // horizontal indentation and spacing beside standalone separators in known
 // code regions; keep every token,
@@ -50,25 +78,11 @@ async function compileFile(sourcePath, outputPath, options = {}) {
 // compiler, example output and mapped builds retain their format contract.
 function compactReleaseLayout(source, preserveInteriorSpacing = false) {
   if (source.startsWith("#!")) return source;
-  const edits = [];
+  const editStarts = [];
+  const editEnds = [];
+  const editLeading = [];
   let interiorSafe = !preserveInteriorSpacing;
   const len = source.length;
-  const isAsciiStart = c => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95;
-  const isAsciiWord = c => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 36 || c === 95;
-  const isWord = character => {
-    if (!character) return false;
-    const c = character.charCodeAt(0);
-    return c < 128 ? isAsciiWord(c) : /[\p{ID_Continue}$\u200c\u200d]/u.test(character);
-  };
-  const isStart = character => {
-    if (!character) return false;
-    const c = character.charCodeAt(0);
-    return c < 128 ? isAsciiStart(c) : /[\p{ID_Start}$_]/u.test(character);
-  };
-  const isLineEndCode = c => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
-  const isLineEnd = character => Boolean(character && isLineEndCode(character.charCodeAt(0)));
-  const isSeparatorCode = c => c === 59 || c === 44 || c === 58 || c === 40 || c === 41 || c === 91 || c === 93 || c === 123 || c === 125;
-  const expressionWords = new Set(["return", "throw", "case", "default", "extends", "delete", "void", "typeof", "new", "instanceof", "in", "yield", "await", "else", "do"]);
 
   // A regexp literal cannot cross a line terminator; without another slash
   // on this line, division is certain. Declaration types have no regex literals.
@@ -150,7 +164,9 @@ function compactReleaseLayout(source, preserveInteriorSpacing = false) {
         // their original line terminators. Literals/comments bypass this path.
         const leading = index === 0 || isLineEndCode(source.charCodeAt(index - 1));
         if (leading || (index > 0 && isSeparatorCode(source.charCodeAt(index - 1))) || (end < len && isSeparatorCode(source.charCodeAt(end)))) {
-          edits.push({ start: index, end, leading });
+          editStarts.push(index);
+          editEnds.push(end);
+          editLeading.push(leading ? 1 : 0);
         }
         index = end;
         continue;
@@ -219,7 +235,7 @@ function compactReleaseLayout(source, preserveInteriorSpacing = false) {
         const restricted = !property && (word === "break" || word === "continue" || word === "debugger" || previous === "break" || previous === "continue");
         // `of` is both a normal identifier and a for-of separator. Neither
         // context can justify interpreting its next slash as a proven regexp.
-        expression = restricted || !property && word === "of" ? "ambiguous" : !property && expressionWords.has(word);
+        expression = restricted || !property && word === "of" ? "ambiguous" : !property && EXPRESSION_WORDS.has(word);
         previous = property ? "word" : word;
         index = end;
         continue;
@@ -254,10 +270,10 @@ function compactReleaseLayout(source, preserveInteriorSpacing = false) {
   if (code(0) === null) return source;
   const parts = [];
   let copied = 0;
-  for (const edit of edits) {
-    if (!edit.leading && !interiorSafe) continue;
-    parts.push(source.slice(copied, edit.start));
-    copied = edit.end;
+  for (let i = 0; i < editStarts.length; i++) {
+    if (!editLeading[i] && !interiorSafe) continue;
+    parts.push(source.slice(copied, editStarts[i]));
+    copied = editEnds[i];
   }
   parts.push(source.slice(copied));
   return parts.join("");
@@ -273,54 +289,150 @@ export function declarationReleaseLayout(source, { sourceMap = process.env.CLANK
   return Buffer.from(compactReleaseLayout(text, false));
 }
 
-export async function build({ quiet = false } = {}) {
+async function fileStamp(path) {
+  try {
+    const info = await stat(path);
+    return [info.mtimeMs, info.size];
+  } catch {
+    return null;
+  }
+}
+
+function sameStamp(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+}
+
+export async function build({ quiet = false, force = false } = {}) {
   const started = performance.now();
   const sourceRoot = join(projectRoot, "src");
   const outputRoot = join(projectRoot, "dist");
+  const sourceMap = process.env.CLANK_SOURCE_MAPS === "1";
+  const cachePath = join(projectRoot, ".clank", "build-cache.json");
   await mkdir(outputRoot, { recursive: true });
+  ensuredDirs.add(outputRoot);
+
+  const toolPaths = [
+    fileURLToPath(import.meta.url),
+    fileURLToPath(new URL("./compiler.mjs", import.meta.url)),
+    fileURLToPath(new URL("./tsx.mjs", import.meta.url)),
+  ];
+  const toolStamps = await Promise.all(toolPaths.map(fileStamp));
+  let cache = null;
+  if (!force) {
+    try {
+      const parsed = JSON.parse(await readFile(cachePath, "utf8"));
+      if (
+        parsed?.version === 1
+        && parsed.node === process.versions.node
+        && parsed.sourceMap === sourceMap
+        && Array.isArray(parsed.tools)
+        && parsed.tools.length === toolStamps.length
+        && parsed.tools.every((stamp, index) => sameStamp(stamp, toolStamps[index]))
+      ) {
+        cache = parsed;
+      }
+    } catch { /* No usable incremental cache. */ }
+  }
+  const prevFiles = cache?.files ?? {};
+  const nextFiles = {};
+  let cacheChanged = !cache;
+
   const sources = await filesUnder(sourceRoot);
   const expectedOutputs = new Set();
-  const tasks = [];
+  const entries = [];
   for (const path of sources) {
-    const output = join(outputRoot, relative(sourceRoot, path));
+    const rel = relative(sourceRoot, path);
+    const output = join(outputRoot, rel);
     if (path.endsWith(".d.ts")) {
       expectedOutputs.add(output);
-      tasks.push(async () => writeFileAtomically(output, declarationReleaseLayout(await readFile(path))));
+      entries.push({ kind: "dts", key: `src/${rel}`, path, output });
     } else if (/\.tsx?$/.test(path)) {
       const javascriptOutput = output.replace(/\.tsx?$/, ".js");
       expectedOutputs.add(javascriptOutput);
-      const preserve = relative(sourceRoot, path) === "jobs.ts";
-      tasks.push(() => compileFile(path, javascriptOutput, { jsxImportSource: "./index.js", releaseLayout: true,
-        preserveInteriorSpacing: preserve }));
+      entries.push({ kind: "ts", key: `src/${rel}`, path, output: javascriptOutput, preserve: rel === "jobs.ts" });
     }
   }
-  const runConcurrent = async (items, limit = 8) => {
+
+  const exampleRoot = join(projectRoot, "examples");
+  for (const path of (await filesUnder(exampleRoot)).filter((p) => /\.tsx?$/.test(p))) {
+    const rel = relative(exampleRoot, path);
+    entries.push({ kind: "example", key: `examples/${rel}`, path, output: path.replace(/\.tsx?$/, ".js") });
+  }
+
+  const stamps = await Promise.all(entries.map(async (entry) => [await fileStamp(entry.path), await fileStamp(entry.output)]));
+  const tasks = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const [srcStamp, outStamp] = stamps[i];
+    const cached = prevFiles[entry.key];
+    if (cached && sameStamp(cached[0], srcStamp) && sameStamp(cached[1], outStamp)) {
+      nextFiles[entry.key] = cached;
+      continue;
+    }
+    cacheChanged = true;
+    tasks.push(async () => {
+      if (entry.kind === "dts") {
+        await writeFileAtomically(entry.output, declarationReleaseLayout(await readFile(entry.path), { sourceMap }));
+      } else if (entry.kind === "ts") {
+        await compileFile(entry.path, entry.output, {
+          jsxImportSource: "./index.js",
+          releaseLayout: true,
+          preserveInteriorSpacing: entry.preserve,
+          sourceMap,
+        });
+      } else {
+        await compileFile(entry.path, entry.output, { jsxImportSource: "/dist/index.js", sourceMap });
+      }
+      nextFiles[entry.key] = [srcStamp, await fileStamp(entry.output)];
+    });
+  }
+
+  const runConcurrent = async (items, limit = 16) => {
     let cursor = 0;
     const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
       while (cursor < items.length) await items[cursor++]();
     });
     await Promise.all(workers);
   };
-  await runConcurrent(tasks);
+  if (tasks.length > 0) await runConcurrent(tasks);
+
   // Ship the same canonical prompt with the platform and the documentation site.
-  const gettingStarted = await readFile(join(projectRoot, "docs/getting-started.md"), "utf8");
-  const setupSection = gettingStarted.split("\n## Set up with an agent\n")[1]?.split("\n## ")[0];
-  const prompts = [...(setupSection ?? "").matchAll(/^```text\n([\s\S]*?)\n```$/gmu)];
-  if (prompts.length !== 1 || !prompts[0][1].trim()) {
-    throw new Error("Getting Started must contain one complete agent setup prompt.");
-  }
+  const gettingStartedPath = join(projectRoot, "docs/getting-started.md");
   const promptOutput = join(outputRoot, "agent-setup-prompt.js");
   expectedOutputs.add(promptOutput);
-  await writeFileAtomically(promptOutput, `export const agentSetupPrompt = ${JSON.stringify(prompts[0][1])};\n`);
-  for (const path of await filesUnder(outputRoot)) {
-    if (!path.includes(".clank-build-") && !expectedOutputs.has(path)) await rm(path, { force: true });
+  const [promptSrcStamp, promptOutStamp] = await Promise.all([fileStamp(gettingStartedPath), fileStamp(promptOutput)]);
+  let promptEntry = cache?.prompt;
+  if (!promptEntry || !sameStamp(promptEntry[0], promptSrcStamp) || !sameStamp(promptEntry[1], promptOutStamp)) {
+    cacheChanged = true;
+    const gettingStarted = await readFile(gettingStartedPath, "utf8");
+    const setupSection = gettingStarted.split("\n## Set up with an agent\n")[1]?.split("\n## ")[0];
+    const prompts = [...(setupSection ?? "").matchAll(/^```text\n([\s\S]*?)\n```$/gmu)];
+    if (prompts.length !== 1 || !prompts[0][1].trim()) {
+      throw new Error("Getting Started must contain one complete agent setup prompt.");
+    }
+    await writeFileAtomically(promptOutput, `export const agentSetupPrompt = ${JSON.stringify(prompts[0][1])};\n`);
+    promptEntry = [promptSrcStamp, await fileStamp(promptOutput)];
   }
 
-  const exampleRoot = join(projectRoot, "examples");
-  const exampleTasks = (await filesUnder(exampleRoot))
-    .filter((path) => /\.tsx?$/.test(path))
-    .map((path) => () => compileFile(path, path.replace(/\.tsx?$/, ".js"), { jsxImportSource: "/dist/index.js" }));
-  await runConcurrent(exampleTasks);
+  for (const path of await filesUnder(outputRoot)) {
+    if (!path.includes(".clank-build-") && !expectedOutputs.has(path)) {
+      cacheChanged = true;
+      await rm(path, { force: true });
+    }
+  }
+
+  if (cacheChanged || Object.keys(prevFiles).length !== Object.keys(nextFiles).length) {
+    try {
+      await writeFileAtomically(cachePath, JSON.stringify({
+        version: 1,
+        node: process.versions.node,
+        sourceMap,
+        tools: toolStamps,
+        prompt: promptEntry,
+        files: nextFiles,
+      }));
+    } catch { /* Non-fatal if cache directory is not writable. */ }
+  }
   if (!quiet) console.log(`Built Clank in ${(performance.now() - started).toFixed(1)}ms (zero dependencies).`);
 }
 

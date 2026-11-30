@@ -531,10 +531,25 @@ export function store<T extends object>(initial: T): T {
   const sigs = new Map<PropertyKey, ReactiveSignal<unknown>>();
   const iter = new ReactiveSignal(0);
   const isArr = Array.isArray(initial);
+  const arrVer = isArr ? new ReactiveSignal(0) : null;
+  const arrIter = isArr ? () => {
+    arrVer!.get();
+    const a = initial as unknown[];
+    let i = 0;
+    return {
+      next() {
+        if (i >= a.length) return { value: undefined, done: true };
+        const v = a[i++];
+        return { value: v && typeof v === "object" ? (toProx.get(v as object) ?? store(v as object)) : v, done: false };
+      },
+      [Symbol.iterator]() { return this; },
+    };
+  } : null;
   const proxied = new Proxy(initial, {
     get(t, k, rec) {
       if (k === STORE) return true;
       if (k === RAW) return t;
+      if (isArr && k === Symbol.iterator && !Object.hasOwn(t, k) && Object.getPrototypeOf(t) === Array.prototype) return arrIter;
       let e = sigs.get(k);
       if (!e) sigs.set(k, e = new ReactiveSignal<unknown>(Reflect.get(t, k, rec)));
       const v = e.get();
@@ -563,6 +578,7 @@ export function store<T extends object>(initial: T): T {
           if (Reflect.ownKeys(t).length < pKeys) iter._set(iter._v + 1);
         }
         if (arr && k !== "length" && arr.length !== pLen) sigs.get("length")?._set(arr.length);
+        if (arr) arrVer!._set(arrVer!._v + 1);
         if (owned !== Object.hasOwn(t, k)) iter._set(iter._v + 1);
       });
       return r;
@@ -573,6 +589,7 @@ export function store<T extends object>(initial: T): T {
       if (!r || !owned) return r;
       batch(() => {
         sigs.get(k)?._set(Reflect.get(t, k, proxied));
+        if (arrVer) arrVer._set(arrVer._v + 1);
         iter._set(iter._v + 1);
       });
       return r;

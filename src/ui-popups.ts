@@ -5,6 +5,8 @@ import {
   createUiManifest,
   dataState,
   mergeProps,
+  readUiBoolean as readBoolean,
+  requireUiId as requireId,
   type ChangeDetails,
   type ControllableState,
   type UiManifest,
@@ -1908,18 +1910,6 @@ function popupParts(component: string, role?: string): Array<{ name: string; rol
 
 function mapDismissReason(reason: OverlayDismissReason): OpenChangeReason {
   return reason;
-}
-
-function requireId(value: string, component: string): string {
-  const id = value?.trim();
-  if (!id || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(id)) {
-    throw new TypeError(`${component} id must start with a letter and contain only letters, numbers, _, ., :, or -.`);
-  }
-  return id;
-}
-
-function readBoolean(value: boolean | (() => boolean)): boolean {
-  return typeof value === "function" ? Boolean(value()) : Boolean(value);
 }
 
 function shouldAutoFocus(options: PopupFactoryOptions, reason: OpenChangeReason, trigger: HTMLElement | null): boolean {

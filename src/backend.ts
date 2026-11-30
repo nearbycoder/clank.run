@@ -1264,6 +1264,46 @@ export function createSQLiteDatabase<Schema extends DatabaseSchema<any>>(
       ensureWriter();
       const definition = tableDefinition(schema, name);
       const reader = makeReader(undefined, ownerId).table(name);
+      const writeUpdate = (
+        id: Id<Name>,
+        writeOptions: { ifVersion?: number },
+        parseNext: (previousValue: Record<string, unknown>) => TableValue<Schema["tables"][Name]>,
+      ): DocumentFor<Schema, Name> | null => {
+        const previous = getDocument(name, id, ownerId);
+        const expected = validatedExpectedVersion(writeOptions.ifVersion);
+        if (expected !== undefined && previous?._version !== expected) {
+          throw new DatabaseConflictError(name, id, expected, previous?._version ?? null);
+        }
+        if (!previous) return null;
+        const previousValue = documentValue(previous);
+        const value = parseNext(previousValue);
+        const encoded = stringifyStoredData(value);
+        if (encoded === stringifyStoredData(previousValue)) return previous;
+        const nextVersion = nextDocumentVersion(previous._version);
+        const storedOwner = definition.ownership === "user"
+          ? (previous as DocumentFor<Schema, Name> & { _ownerId: string })._ownerId
+          : undefined;
+        const result = prepared(`UPDATE ${tableIdentifier(name)}
+          SET _version = ?, _data = ?
+          WHERE _id = ? AND _version = ?${storedOwner === undefined ? "" : " AND _owner_id = ?"}`)
+          .run(nextVersion, encoded, id, previous._version, ...(storedOwner === undefined ? [] : [storedOwner]));
+        if (Number(result.changes) !== 1) {
+          const actual = getDocument(name, id, ownerId);
+          throw new DatabaseConflictError(name, id, previous._version, actual?._version ?? null);
+        }
+        recordChange(changes, name, id, storedOwner);
+        recordDocumentRevision(changes, {
+          table: name,
+          id,
+          ...(storedOwner === undefined ? {} : { ownerId: storedOwner }),
+          documentVersion: nextVersion,
+          creationTime: previous._creationTime,
+          operation: "update",
+          snapshotData: encoded,
+          recordedAt: Date.now(),
+        });
+        return documentWithMetadata(schema, name, value, id, previous._creationTime, nextVersion, storedOwner);
+      };
       return {
         ...reader,
         insert(raw) {
@@ -1301,76 +1341,11 @@ export function createSQLiteDatabase<Schema extends DatabaseSchema<any>>(
           ensureWriter();
           if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new TypeError("patch() expects an object.");
           for (const key of Object.keys(patch)) if (!(key in definition.fields)) throw new TypeError(`Unknown field in patch: ${key}`);
-          const previous = getDocument(name, id, ownerId);
-          const expected = validatedExpectedVersion(writeOptions.ifVersion);
-          if (expected !== undefined && previous?._version !== expected) {
-            throw new DatabaseConflictError(name, id, expected, previous?._version ?? null);
-          }
-          if (!previous) return null;
-          const previousValue = documentValue(previous);
-          const value = definition.schema.parse({ ...previousValue, ...patch });
-          const encoded = stringifyStoredData(value);
-          if (encoded === stringifyStoredData(previousValue)) return previous;
-          const nextVersion = nextDocumentVersion(previous._version);
-          const storedOwner = definition.ownership === "user"
-            ? (previous as DocumentFor<Schema, Name> & { _ownerId: string })._ownerId
-            : undefined;
-          const result = prepared(`UPDATE ${tableIdentifier(name)}
-            SET _version = ?, _data = ?
-            WHERE _id = ? AND _version = ?${storedOwner === undefined ? "" : " AND _owner_id = ?"}`)
-            .run(nextVersion, encoded, id, previous._version, ...(storedOwner === undefined ? [] : [storedOwner]));
-          if (Number(result.changes) !== 1) {
-            const actual = getDocument(name, id, ownerId);
-            throw new DatabaseConflictError(name, id, previous._version, actual?._version ?? null);
-          }
-          recordChange(changes, name, id, storedOwner);
-          recordDocumentRevision(changes, {
-            table: name,
-            id,
-            ...(storedOwner === undefined ? {} : { ownerId: storedOwner }),
-            documentVersion: nextVersion,
-            creationTime: previous._creationTime,
-            operation: "update",
-            snapshotData: encoded,
-            recordedAt: Date.now(),
-          });
-          return documentWithMetadata(schema, name, value, id, previous._creationTime, nextVersion, storedOwner);
+          return writeUpdate(id, writeOptions, (previousValue) => definition.schema.parse({ ...previousValue, ...patch }) as TableValue<Schema["tables"][Name]>);
         },
         replace(id, raw, writeOptions = {}) {
           ensureWriter();
-          const previous = getDocument(name, id, ownerId);
-          const expected = validatedExpectedVersion(writeOptions.ifVersion);
-          if (expected !== undefined && previous?._version !== expected) {
-            throw new DatabaseConflictError(name, id, expected, previous?._version ?? null);
-          }
-          if (!previous) return null;
-          const value = definition.schema.parse(raw);
-          const encoded = stringifyStoredData(value);
-          if (encoded === stringifyStoredData(documentValue(previous))) return previous;
-          const nextVersion = nextDocumentVersion(previous._version);
-          const storedOwner = definition.ownership === "user"
-            ? (previous as DocumentFor<Schema, Name> & { _ownerId: string })._ownerId
-            : undefined;
-          const result = prepared(`UPDATE ${tableIdentifier(name)}
-            SET _version = ?, _data = ?
-            WHERE _id = ? AND _version = ?${storedOwner === undefined ? "" : " AND _owner_id = ?"}`)
-            .run(nextVersion, encoded, id, previous._version, ...(storedOwner === undefined ? [] : [storedOwner]));
-          if (Number(result.changes) !== 1) {
-            const actual = getDocument(name, id, ownerId);
-            throw new DatabaseConflictError(name, id, previous._version, actual?._version ?? null);
-          }
-          recordChange(changes, name, id, storedOwner);
-          recordDocumentRevision(changes, {
-            table: name,
-            id,
-            ...(storedOwner === undefined ? {} : { ownerId: storedOwner }),
-            documentVersion: nextVersion,
-            creationTime: previous._creationTime,
-            operation: "update",
-            snapshotData: encoded,
-            recordedAt: Date.now(),
-          });
-          return documentWithMetadata(schema, name, value, id, previous._creationTime, nextVersion, storedOwner);
+          return writeUpdate(id, writeOptions, () => definition.schema.parse(raw) as TableValue<Schema["tables"][Name]>);
         },
         delete(id, writeOptions = {}) {
           ensureWriter();

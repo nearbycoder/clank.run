@@ -567,6 +567,38 @@ export function createDeploymentCoordinatorClient(
     30 * 60_000,
   );
 
+  const coordinatorPost = async (
+    operation: string,
+    body: Record<string, unknown>,
+    token: string,
+    signal: AbortSignal,
+    nodeId?: string,
+  ): Promise<Response> => fetcher(`${baseUrl}/${operation}`, {
+    method: "POST",
+    redirect: "error",
+    signal,
+    headers: {
+      "accept-encoding": "identity",
+      authorization: `Bearer ${boundedToken(token, "token")}`,
+      "content-type": "application/json",
+      ...(nodeId ? { "x-clank-node-id": boundedNodeId(nodeId) } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const coordinatorErrorFromPayload = (
+    status: number,
+    payload: Record<string, unknown>,
+    fallbackMessage: string,
+  ): DeploymentCoordinatorError => {
+    const error = payload.error && typeof payload.error === "object" && !Array.isArray(payload.error)
+      ? payload.error as Record<string, unknown>
+      : {};
+    return new DeploymentCoordinatorError(
+      status,
+      typeof error.code === "string" ? error.code : "COORDINATOR_FAILED",
+      typeof error.message === "string" ? error.message : fallbackMessage,
+    );
+  };
   const call = async (
     operation: string,
     body: Record<string, unknown>,
@@ -576,28 +608,10 @@ export function createDeploymentCoordinatorClient(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetcher(`${baseUrl}/${operation}`, {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          "accept-encoding": "identity",
-          authorization: `Bearer ${boundedToken(token, "token")}`,
-          "content-type": "application/json",
-          ...(nodeId ? { "x-clank-node-id": boundedNodeId(nodeId) } : {}),
-        },
-        body: JSON.stringify(body),
-      });
+      const response = await coordinatorPost(operation, body, token, controller.signal, nodeId);
       const payload = object(await readResponseJson(response, maxResponseBytes));
       if (!response.ok) {
-        const error = payload.error && typeof payload.error === "object" && !Array.isArray(payload.error)
-          ? payload.error as Record<string, unknown>
-          : {};
-        throw new DeploymentCoordinatorError(
-          response.status,
-          typeof error.code === "string" ? error.code : "COORDINATOR_FAILED",
-          typeof error.message === "string" ? error.message : "The deployment coordinator request failed.",
-        );
+        throw coordinatorErrorFromPayload(response.status, payload, "The deployment coordinator request failed.");
       }
       return payload;
     } catch (error) {
@@ -610,36 +624,30 @@ export function createDeploymentCoordinatorClient(
       clearTimeout(timer);
     }
   };
-  const downloadArtifact = async (
+  const downloadBinary = async (
     nodeId: string,
     token: string,
     operation: ClaimedDeploymentOperation,
+    config: {
+      endpoint: "artifact" | "runtime";
+      timeout: number;
+      mediaType: string;
+      maxBytes: number;
+      checkHeaderTooLarge: boolean;
+      invalidCode: string;
+      tooLargeCode: string;
+      integrityCode: string;
+      label: string;
+      noun: string;
+    },
   ): Promise<DeploymentArtifact> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), artifactTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), config.timeout);
     try {
-      const response = await fetcher(`${baseUrl}/artifact`, {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          "accept-encoding": "identity",
-          authorization: `Bearer ${boundedToken(token, "token")}`,
-          "content-type": "application/json",
-          "x-clank-node-id": boundedNodeId(nodeId),
-        },
-        body: JSON.stringify({ operation }),
-      });
+      const response = await coordinatorPost(config.endpoint, { operation }, token, controller.signal, nodeId);
       if (!response.ok) {
         const payload = object(await readResponseJson(response, maxResponseBytes));
-        const error = payload.error && typeof payload.error === "object" && !Array.isArray(payload.error)
-          ? payload.error as Record<string, unknown>
-          : {};
-        throw new DeploymentCoordinatorError(
-          response.status,
-          typeof error.code === "string" ? error.code : "COORDINATOR_FAILED",
-          typeof error.message === "string" ? error.message : "The deployment artifact request failed.",
-        );
+        throw coordinatorErrorFromPayload(response.status, payload, `The deployment ${config.label} request failed.`);
       }
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       const lengthHeader = response.headers.get("content-length");
@@ -647,134 +655,74 @@ export function createDeploymentCoordinatorClient(
       const digestHeader = response.headers.get("x-clank-content-sha256");
       if (!isArtifactDigest(digestHeader)) {
         await response.body?.cancel().catch(() => undefined);
-        throw new DeploymentCoordinatorError(
-          502,
-          "INVALID_ARTIFACT_RESPONSE",
-          "The deployment artifact digest is invalid.",
-        );
+        throw new DeploymentCoordinatorError(502, config.invalidCode, `The deployment ${config.label} digest is invalid.`);
       }
-      const digest = digestHeader;
-      if (Number.isSafeInteger(length) && length > maxArtifactBytes) {
+      if (config.checkHeaderTooLarge && Number.isSafeInteger(length) && length > config.maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new DeploymentCoordinatorError(502, config.tooLargeCode, `The deployment ${config.noun} is too large.`);
+      }
+      if (contentType !== config.mediaType || !Number.isSafeInteger(length) || length < 0 || length > config.maxBytes) {
         await response.body?.cancel().catch(() => undefined);
         throw new DeploymentCoordinatorError(
           502,
-          "ARTIFACT_TOO_LARGE",
-          "The deployment artifact is too large.",
+          config.invalidCode,
+          `The deployment coordinator returned invalid ${config.label} metadata.`,
         );
       }
-      if (
-        contentType !== "application/vnd.clank.deploy+gzip"
-        || !Number.isSafeInteger(length)
-        || length < 0
-        || length > maxArtifactBytes
-      ) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DeploymentCoordinatorError(
-          502,
-          "INVALID_ARTIFACT_RESPONSE",
-          "The deployment coordinator returned invalid artifact metadata.",
-        );
-      }
-      const bytes = await readBytes(response.body, maxArtifactBytes);
-      if (bytes.byteLength !== length || await sha256(bytes) !== digest) {
-        throw new DeploymentCoordinatorError(
-          502,
-          "ARTIFACT_INTEGRITY_FAILED",
-          "The deployment artifact failed integrity verification.",
-        );
-      }
-      return Object.freeze({ bytes, sha256: digest });
-    } catch (error) {
-      if (error instanceof DeploymentCoordinatorError) throw error;
-      if (error instanceof CoordinatorRequestError && error.status === 413) {
-        throw new DeploymentCoordinatorError(502, "ARTIFACT_TOO_LARGE", "The deployment artifact is too large.");
-      }
-      if (controller.signal.aborted) {
-        throw new DeploymentCoordinatorError(504, "COORDINATOR_TIMEOUT", "Deployment artifact transfer timed out.");
-      }
-      throw new DeploymentCoordinatorError(502, "COORDINATOR_UNAVAILABLE", "Deployment artifact transfer failed.");
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const downloadRuntime = async (
-    nodeId: string,
-    token: string,
-    operation: ClaimedDeploymentOperation,
-  ): Promise<DeploymentRuntimeArtifact> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), runtimeTimeoutMs);
-    try {
-      const response = await fetcher(`${baseUrl}/runtime`, {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          "accept-encoding": "identity",
-          authorization: `Bearer ${boundedToken(token, "token")}`,
-          "content-type": "application/json",
-          "x-clank-node-id": boundedNodeId(nodeId),
-        },
-        body: JSON.stringify({ operation }),
-      });
-      if (!response.ok) {
-        const payload = object(await readResponseJson(response, maxResponseBytes));
-        const error = payload.error && typeof payload.error === "object" && !Array.isArray(payload.error)
-          ? payload.error as Record<string, unknown>
-          : {};
-        throw new DeploymentCoordinatorError(
-          response.status,
-          typeof error.code === "string" ? error.code : "COORDINATOR_FAILED",
-          typeof error.message === "string" ? error.message : "The deployment runtime request failed.",
-        );
-      }
-      const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-      const lengthHeader = response.headers.get("content-length");
-      const length = lengthHeader === null ? Number.NaN : Number(lengthHeader);
-      const digestHeader = response.headers.get("x-clank-content-sha256");
-      if (!isArtifactDigest(digestHeader)) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DeploymentCoordinatorError(
-          502,
-          "INVALID_RUNTIME_RESPONSE",
-          "The deployment runtime digest is invalid.",
-        );
-      }
-      if (
-        contentType !== DEPLOYMENT_RUNTIME_MEDIA_TYPE
-        || !Number.isSafeInteger(length)
-        || length < 0
-        || length > maxRuntimeBytes
-      ) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DeploymentCoordinatorError(
-          502,
-          "INVALID_RUNTIME_RESPONSE",
-          "The deployment coordinator returned invalid runtime metadata.",
-        );
-      }
-      const bytes = await readBytes(response.body, maxRuntimeBytes);
+      const bytes = await readBytes(response.body, config.maxBytes);
       if (bytes.byteLength !== length || await sha256(bytes) !== digestHeader) {
         throw new DeploymentCoordinatorError(
           502,
-          "RUNTIME_INTEGRITY_FAILED",
-          "The deployment runtime capsule failed integrity verification.",
+          config.integrityCode,
+          `The deployment ${config.noun} failed integrity verification.`,
         );
       }
       return Object.freeze({ bytes, sha256: digestHeader });
     } catch (error) {
       if (error instanceof DeploymentCoordinatorError) throw error;
       if (error instanceof CoordinatorRequestError && error.status === 413) {
-        throw new DeploymentCoordinatorError(502, "RUNTIME_TOO_LARGE", "The deployment runtime capsule is too large.");
+        throw new DeploymentCoordinatorError(502, config.tooLargeCode, `The deployment ${config.noun} is too large.`);
       }
       if (controller.signal.aborted) {
-        throw new DeploymentCoordinatorError(504, "COORDINATOR_TIMEOUT", "Deployment runtime transfer timed out.");
+        throw new DeploymentCoordinatorError(504, "COORDINATOR_TIMEOUT", `Deployment ${config.label} transfer timed out.`);
       }
-      throw new DeploymentCoordinatorError(502, "COORDINATOR_UNAVAILABLE", "Deployment runtime transfer failed.");
+      throw new DeploymentCoordinatorError(502, "COORDINATOR_UNAVAILABLE", `Deployment ${config.label} transfer failed.`);
     } finally {
       clearTimeout(timer);
     }
   };
+  const downloadArtifact = (
+    nodeId: string,
+    token: string,
+    operation: ClaimedDeploymentOperation,
+  ): Promise<DeploymentArtifact> => downloadBinary(nodeId, token, operation, {
+    endpoint: "artifact",
+    timeout: artifactTimeoutMs,
+    mediaType: "application/vnd.clank.deploy+gzip",
+    maxBytes: maxArtifactBytes,
+    checkHeaderTooLarge: true,
+    invalidCode: "INVALID_ARTIFACT_RESPONSE",
+    tooLargeCode: "ARTIFACT_TOO_LARGE",
+    integrityCode: "ARTIFACT_INTEGRITY_FAILED",
+    label: "artifact",
+    noun: "artifact",
+  });
+  const downloadRuntime = (
+    nodeId: string,
+    token: string,
+    operation: ClaimedDeploymentOperation,
+  ): Promise<DeploymentRuntimeArtifact> => downloadBinary(nodeId, token, operation, {
+    endpoint: "runtime",
+    timeout: runtimeTimeoutMs,
+    mediaType: DEPLOYMENT_RUNTIME_MEDIA_TYPE,
+    maxBytes: maxRuntimeBytes,
+    checkHeaderTooLarge: false,
+    invalidCode: "INVALID_RUNTIME_RESPONSE",
+    tooLargeCode: "RUNTIME_TOO_LARGE",
+    integrityCode: "RUNTIME_INTEGRITY_FAILED",
+    label: "runtime",
+    noun: "runtime capsule",
+  });
 
   return Object.freeze<DeploymentCoordinatorClient>({
     async register(token, input) {
