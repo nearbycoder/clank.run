@@ -870,10 +870,12 @@ function integer(value: unknown, label: string, minimum: number, maximum: number
   return Number(value);
 }
 
+const COLLAB_UTF8_DECODER = new TextDecoder();
+
 async function readJson(request: Request, maximum: number): Promise<unknown> {
   const bytes = await boundedBytes(request.body, request.headers.get("content-length"), maximum, "Collaboration request");
   let value;
-  try { value = JSON.parse(new TextDecoder().decode(bytes)); }
+  try { value = JSON.parse(COLLAB_UTF8_DECODER.decode(bytes)); }
   catch { throw new CollaborationHttpError(400, "INVALID_JSON", "Collaboration request JSON is invalid."); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new CollaborationHttpError(400, "INVALID_JSON", "Collaboration request JSON must be an object.");
   return value;
@@ -881,7 +883,7 @@ async function readJson(request: Request, maximum: number): Promise<unknown> {
 
 async function responseJson(response: Response, maximum: number): Promise<any> {
   const bytes = await boundedBytes(response.body, response.headers.get("content-length"), maximum, "Collaboration response");
-  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  try { return JSON.parse(COLLAB_UTF8_DECODER.decode(bytes)); }
   catch { throw new Error("Collaboration response is invalid."); }
 }
 

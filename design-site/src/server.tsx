@@ -135,35 +135,47 @@ function brandedAsset(request: Request, filename: string): Response | Promise<Re
   return appFiles.handle(new Request(url, { headers: request.headers }));
 }
 
+const COMPONENTS_BY_SLUG = new Map(UI_COMPONENT_CATALOG.map((entry) => [entry.slug, entry]));
+const THEMES_BY_ID = new Map(CLANK_THEME_PRESETS.map((theme) => [theme.id, theme]));
+const DESIGN_ASSETS = new Map([
+  [`app.${manifest.assetVersion}.js`, "app.js"],
+  [`styles.${manifest.assetVersion}.css`, "styles.css"],
+  ["studio.js", "studio.js"],
+  ["stories.js", "stories.js"],
+  ["tools/keyboard-guide.js", "tools/keyboard-guide.js"],
+  ["tools/keyboard-guide-data.js", "tools/keyboard-guide-data.js"],
+  ["tools/specimen-reset.js", "tools/specimen-reset.js"],
+  ["tools/preview-width.js", "tools/preview-width.js"],
+  ["tools/preview-width-data.js", "tools/preview-width-data.js"],
+  ["tools/catalog-filters-data.js", "tools/catalog-filters-data.js"],
+  ["tools/share-settings.js", "tools/share-settings.js"],
+  ["tools/share-settings-data.js", "tools/share-settings-data.js"],
+  ["tools/token-inspector.js", "tools/token-inspector.js"],
+  ["tools/token-inspector-data.js", "tools/token-inspector-data.js"],
+  ["tools/contrast-checker.js", "tools/contrast-checker.js"],
+  ["tools/contrast-checker-data.js", "tools/contrast-checker-data.js"],
+  ["tools/theme-export.js", "tools/theme-export.js"],
+  ["tools/theme-export-data.js", "tools/theme-export-data.js"],
+  ["tools/theme-comparison.js", "tools/theme-comparison.js"],
+  ["tools/theme-comparison-data.js", "tools/theme-comparison-data.js"],
+  ["tools/theme-sandbox.js", "tools/theme-sandbox.js"],
+  ["tools/theme-sandbox-data.js", "tools/theme-sandbox-data.js"],
+  ["tools/studio-data.js", "tools/studio-data.js"],
+  ["tools/copy-text.js", "tools/copy-text.js"],
+  ["tools/copy-text-data.js", "tools/copy-text-data.js"],
+  ["tools/theme-sandbox-export-data.js", "tools/theme-sandbox-export-data.js"],
+]);
+const CATALOG_PAYLOAD = { protocol: manifest.protocol, frameworkVersion: manifest.frameworkVersion, total: UI_COMPONENT_COUNT, components: UI_COMPONENT_CATALOG.map(componentRecord) };
+const THEMES_PAYLOAD = { protocol: "clank-theme-catalog/1", frameworkVersion: manifest.frameworkVersion, total: CLANK_THEME_PRESETS.length, themes: CLANK_THEME_PRESETS.map((theme) => themeRecord(theme, true)) };
+const LLMS_TEXT = llmsIndex();
+const SITEMAP_XML = (() => {
+  const left = String.fromCharCode(60);
+  const paths = ["/", "/themes", ...UI_COMPONENT_CATALOG.map((entry) => `/components/${entry.slug}`)];
+  return `${left}?xml version="1.0" encoding="UTF-8"?>${left}urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths.map((path) => `${left}url>${left}loc>${canonicalOrigin}${path}${left}/loc>${left}/url>`).join("")}${left}/urlset>`;
+})();
+
 function versionedAsset(request: Request, filename: string): Response | Promise<Response> {
-  const target = new Map([
-    [`app.${manifest.assetVersion}.js`, "app.js"],
-    [`styles.${manifest.assetVersion}.css`, "styles.css"],
-    ["studio.js", "studio.js"],
-    ["stories.js", "stories.js"],
-    ["tools/keyboard-guide.js", "tools/keyboard-guide.js"],
-    ["tools/keyboard-guide-data.js", "tools/keyboard-guide-data.js"],
-    ["tools/specimen-reset.js", "tools/specimen-reset.js"],
-    ["tools/preview-width.js", "tools/preview-width.js"],
-    ["tools/preview-width-data.js", "tools/preview-width-data.js"],
-    ["tools/catalog-filters-data.js", "tools/catalog-filters-data.js"],
-    ["tools/share-settings.js", "tools/share-settings.js"],
-    ["tools/share-settings-data.js", "tools/share-settings-data.js"],
-    ["tools/token-inspector.js", "tools/token-inspector.js"],
-    ["tools/token-inspector-data.js", "tools/token-inspector-data.js"],
-    ["tools/contrast-checker.js", "tools/contrast-checker.js"],
-    ["tools/contrast-checker-data.js", "tools/contrast-checker-data.js"],
-    ["tools/theme-export.js", "tools/theme-export.js"],
-    ["tools/theme-export-data.js", "tools/theme-export-data.js"],
-    ["tools/theme-comparison.js", "tools/theme-comparison.js"],
-    ["tools/theme-comparison-data.js", "tools/theme-comparison-data.js"],
-    ["tools/theme-sandbox.js", "tools/theme-sandbox.js"],
-    ["tools/theme-sandbox-data.js", "tools/theme-sandbox-data.js"],
-    ["tools/studio-data.js", "tools/studio-data.js"],
-    ["tools/copy-text.js", "tools/copy-text.js"],
-    ["tools/copy-text-data.js", "tools/copy-text-data.js"],
-    ["tools/theme-sandbox-export-data.js", "tools/theme-sandbox-export-data.js"],
-  ]).get(filename);
+  const target = DESIGN_ASSETS.get(filename);
   if (!target) return text("Asset not found.\n", { status: 404 });
   const url = new URL(request.url); url.pathname = `/${target}`; url.search = "";
   const response = appFiles.handle(new Request(url, { headers: request.headers }));
@@ -176,12 +188,12 @@ function versionedAsset(request: Request, filename: string): Response | Promise<
 }
 
 async function page(view: StudioView, path: string, status = 200, search = ""): Promise<Response> {
-  const entry = UI_COMPONENT_CATALOG.find((candidate) => candidate.slug === view);
+  const entry = COMPONENTS_BY_SLUG.get(view);
   const title = view === "overview" ? "Clank Design Studio" : view === "themes" ? "Themes · Clank Design Studio" : entry ? `${entry.name} · Clank Design Studio` : "Not found · Clank Design Studio";
   const description = entry?.description ?? (view === "themes" ? "Compare ten dependency-free Clank themes across color, radius, density, typography, depth, focus, and motion." : `Explore all ${UI_COMPONENT_COUNT} Clank headless UI component families and ten live dependency-free themes.`);
   const nonce = crypto.randomUUID().replaceAll("-", "");
   const initialSettings = parsePreviewSettings(search);
-  const theme = CLANK_THEME_PRESETS.find((candidate) => candidate.id === initialSettings.theme) ?? CLANK_THEME_PRESETS[0];
+  const theme = THEMES_BY_ID.get(initialSettings.theme) ?? CLANK_THEME_PRESETS[0];
   const state = { initialView: view, initialTheme: theme.id, initialSettings, frameworkVersion: manifest.frameworkVersion };
   const document = await renderDocument(<div id="design-root"><DesignStudio {...state} /></div>, {
     title,
@@ -221,16 +233,16 @@ const app = createApp({ onError(error) { console.error("Design Studio request fa
   .get("/components/:slug", ({ params, url }) => {
     const redirected = safeTrailingSlashRedirect(url);
     if (redirected) return redirected;
-    const entry = UI_COMPONENT_CATALOG.find((candidate) => candidate.slug === params.slug);
+    const entry = COMPONENTS_BY_SLUG.get(params.slug);
     return entry ? page(entry.slug, `/components/${entry.slug}`, 200, url.search) : page(params.slug, `/components/${encodeURIComponent(params.slug)}`, 404, url.search);
   })
-  .get("/api/catalog.json", () => json({ protocol: manifest.protocol, frameworkVersion: manifest.frameworkVersion, total: UI_COMPONENT_COUNT, components: UI_COMPONENT_CATALOG.map(componentRecord) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }))
-  .get("/api/components/:filename", ({ params }) => { const slug = params.filename.replace(/\.json$/u, ""); const entry = UI_COMPONENT_CATALOG.find((candidate) => candidate.slug === slug); return entry ? json({ protocol: "clank-component/1", frameworkVersion: manifest.frameworkVersion, component: componentRecord(entry) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }) : json({ error: { code: "COMPONENT_NOT_FOUND", message: "Component not found." } }, { status: 404 }); })
-  .get("/api/themes.json", () => json({ protocol: "clank-theme-catalog/1", frameworkVersion: manifest.frameworkVersion, total: CLANK_THEME_PRESETS.length, themes: CLANK_THEME_PRESETS.map((theme) => themeRecord(theme, true)) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }))
-  .get("/api/themes/:filename", ({ params }) => { const id = params.filename.replace(/\.json$/u, ""); const theme = CLANK_THEME_PRESETS.find((candidate) => candidate.id === id); return theme ? json({ frameworkVersion: manifest.frameworkVersion, theme: themeRecord(theme, true) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }) : json({ error: { code: "THEME_NOT_FOUND", message: "Theme not found." } }, { status: 404 }); })
-  .get("/llms.txt", () => text(llmsIndex(), { headers: { "cache-control": "public, max-age=3600" } }))
+  .get("/api/catalog.json", () => json(CATALOG_PAYLOAD, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }))
+  .get("/api/components/:filename", ({ params }) => { const slug = params.filename.replace(/\.json$/u, ""); const entry = COMPONENTS_BY_SLUG.get(slug); return entry ? json({ protocol: "clank-component/1", frameworkVersion: manifest.frameworkVersion, component: componentRecord(entry) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }) : json({ error: { code: "COMPONENT_NOT_FOUND", message: "Component not found." } }, { status: 404 }); })
+  .get("/api/themes.json", () => json(THEMES_PAYLOAD, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }))
+  .get("/api/themes/:filename", ({ params }) => { const id = params.filename.replace(/\.json$/u, ""); const theme = THEMES_BY_ID.get(id); return theme ? json({ frameworkVersion: manifest.frameworkVersion, theme: themeRecord(theme, true) }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } }) : json({ error: { code: "THEME_NOT_FOUND", message: "Theme not found." } }, { status: 404 }); })
+  .get("/llms.txt", () => text(LLMS_TEXT, { headers: { "cache-control": "public, max-age=3600" } }))
   .get("/robots.txt", () => text(`User-agent: *\nAllow: /\nSitemap: ${canonicalOrigin}/sitemap.xml\n`))
-  .get("/sitemap.xml", () => { const left = String.fromCharCode(60); const paths = ["/", "/themes", ...UI_COMPONENT_CATALOG.map((entry) => `/components/${entry.slug}`)]; return new Response(`${left}?xml version="1.0" encoding="UTF-8"?>${left}urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths.map((path) => `${left}url>${left}loc>${canonicalOrigin}${path}${left}/loc>${left}/url>`).join("")}${left}/urlset>`, { headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" } }); })
+  .get("/sitemap.xml", () => new Response(SITEMAP_XML, { headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" } }))
   .get("/assets/tools/:filename", ({ request, params }) => versionedAsset(request, `tools/${params.filename}`))
   .get("/assets/:filename", ({ request, params }) => versionedAsset(request, params.filename))
   .route("*", "/brand/*", ({ request }) => appFiles.handle(request))

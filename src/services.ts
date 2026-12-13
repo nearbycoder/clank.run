@@ -404,7 +404,7 @@ export async function openLocalFileStore(options: {
   const readMetadata = async (key: string): Promise<FileMetadata | null> => {
     const location = await locations(key);
     try {
-      const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readPrivateFile(location.meta, 16 * 1024))) as FileMetadata;
+      const parsed = JSON.parse(SVC_STRICT_UTF8.decode(await readPrivateFile(location.meta, 16 * 1024))) as FileMetadata;
       if (
         !parsed || typeof parsed !== "object" || Array.isArray(parsed)
         || parsed.key !== location.key
@@ -485,7 +485,7 @@ export async function openLocalFileStore(options: {
         o: input.operation,
         e: integerRange(input.expiresAt, "expiresAt", Date.now() + 1, Number.MAX_SAFE_INTEGER),
       };
-      const encoded = base64Url(new TextEncoder().encode(JSON.stringify(payload)));
+      const encoded = base64Url(SVC_UTF8_ENCODER.encode(JSON.stringify(payload)));
       return `${encoded}.${await hmac(encoded, signingKey)}`;
     },
     async verify(token, operation) {
@@ -495,7 +495,7 @@ export async function openLocalFileStore(options: {
         throw new Error("Invalid file capability.");
       }
       let payload: unknown;
-      try { payload = JSON.parse(new TextDecoder().decode(fromBase64Url(encoded))); }
+      try { payload = JSON.parse(SVC_UTF8_DECODER.decode(fromBase64Url(encoded))); }
       catch { throw new Error("Invalid file capability."); }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Invalid file capability.");
       const value = payload as Record<string, unknown>;
@@ -774,8 +774,8 @@ export async function signWebhook(
   secret: string | Uint8Array,
   timestamp = Math.floor(Date.now() / 1_000),
 ): Promise<{ timestamp: number; signature: string }> {
-  const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
-  const prefix = new TextEncoder().encode(`${timestamp}.`);
+  const bytes = typeof body === "string" ? SVC_UTF8_ENCODER.encode(body) : body;
+  const prefix = SVC_UTF8_ENCODER.encode(`${timestamp}.`);
   const signed = new Uint8Array(prefix.byteLength + bytes.byteLength);
   signed.set(prefix);
   signed.set(bytes, prefix.byteLength);
@@ -990,7 +990,7 @@ async function boundedReceipt(response: Response): Promise<Record<string, unknow
     offset += chunk.byteLength;
   }
   try {
-    const value = JSON.parse(new TextDecoder().decode(bytes));
+    const value = JSON.parse(SVC_UTF8_DECODER.decode(bytes));
     return value && typeof value === "object" && !Array.isArray(value)
       ? value as Record<string, unknown>
       : {};
@@ -1092,7 +1092,7 @@ function secureHttpUrl(value: string, name: string): string {
 }
 
 function secretBytes(value: string | Uint8Array, name: string): Uint8Array {
-  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+  const bytes = typeof value === "string" ? SVC_UTF8_ENCODER.encode(value) : new Uint8Array(value);
   if (bytes.byteLength < 32) throw new TypeError(`${name} must contain at least 32 bytes.`);
   return bytes;
 }
@@ -1125,8 +1125,12 @@ function integerRange(value: unknown, name: string, minimum: number, maximum: nu
   return Number(value);
 }
 
+const SVC_UTF8_ENCODER = new TextEncoder();
+const SVC_UTF8_DECODER = new TextDecoder();
+const SVC_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 async function sha256(value: string): Promise<string> {
-  return sha256Bytes(new TextEncoder().encode(value));
+  return sha256Bytes(SVC_UTF8_ENCODER.encode(value));
 }
 
 async function sha256Bytes(value: Uint8Array): Promise<string> {
@@ -1135,7 +1139,7 @@ async function sha256Bytes(value: Uint8Array): Promise<string> {
 }
 
 async function hmac(value: string, key: Uint8Array): Promise<string> {
-  return hmacBytes(new TextEncoder().encode(value), key, "base64url");
+  return hmacBytes(SVC_UTF8_ENCODER.encode(value), key, "base64url");
 }
 
 async function hmacBytes(
@@ -1150,8 +1154,8 @@ async function hmacBytes(
 }
 
 async function safeEqual(left: string, right: string): Promise<boolean> {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
+  const leftBytes = SVC_UTF8_ENCODER.encode(left);
+  const rightBytes = SVC_UTF8_ENCODER.encode(right);
   if (leftBytes.byteLength !== rightBytes.byteLength) return false;
   let difference = 0;
   for (let index = 0; index < leftBytes.byteLength; index++) difference |= leftBytes[index] ^ rightBytes[index];

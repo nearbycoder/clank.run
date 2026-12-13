@@ -80,14 +80,22 @@ export async function renderDocument(view: Renderable, options: RenderDocumentOp
   const rootId = options.rootId ?? "app";
   const nonce = options.nonce === undefined ? "" : nonceAttribute(options.nonce);
   const head = options.head === undefined ? "" : await renderToString(options.head, { markers: false });
-  const styles = (options.stylesheets ?? []).map((href) => {
-    assertSafeAttributeValue("link", "href", href);
-    return `<link rel="stylesheet" href="${escapeAttribute(href)}">`;
-  }).join("");
-  const scripts = (options.scripts ?? []).map((src) => {
-    assertSafeAttributeValue("script", "src", src);
-    return `<script type="module"${nonce} src="${escapeAttribute(src)}"></script>`;
-  }).join("");
+  let styles = "";
+  if (options.stylesheets) {
+    for (let i = 0; i < options.stylesheets.length; i++) {
+      const href = options.stylesheets[i]!;
+      assertSafeAttributeValue("link", "href", href);
+      styles += `<link rel="stylesheet" href="${escapeAttribute(href)}">`;
+    }
+  }
+  let scripts = "";
+  if (options.scripts) {
+    for (let i = 0; i < options.scripts.length; i++) {
+      const src = options.scripts[i]!;
+      assertSafeAttributeValue("script", "src", src);
+      scripts += `<script type="module"${nonce} src="${escapeAttribute(src)}"></script>`;
+    }
+  }
   const state = options.state === undefined
     ? ""
     : `<script type="application/json"${nonce} id="${escapeAttribute(options.stateId ?? "__CLANK_STATE__")}">${serializeState(options.state)}</script>`;
@@ -191,10 +199,13 @@ function joinParts(parts: string[]): string {
 
 /** Renders sibling values, concatenating directly for as long as every result is already a string. */
 function renderList(values: readonly Renderable[], context: SSRContext): Rendered {
+  const len = values.length;
+  if (len === 0) return "";
   if (context.selection && !context.selection.multiple) return renderSiblings(values as Renderable[], renderValue, context);
+  if (len === 1) return renderValue(values[0], context);
   let text = "";
   let parts: Rendered[] | undefined;
-  for (let index = 0; index < values.length; index++) {
+  for (let index = 0; index < len; index++) {
     // Start every child now, including its rejection handlers.
     const rendered = renderValue(values[index], context);
     if (parts) parts.push(rendered);
@@ -301,6 +312,12 @@ function renderComponent(vnode: VNode, context: SSRContext): Rendered {
 
 const SAFE_TAG = /^[A-Za-z][A-Za-z0-9:._-]*$/;
 const SAFE_ATTRIBUTE = /^[A-Za-z_:][A-Za-z0-9:._-]*$/;
+const EVENT_PROP = /^on(?::|[a-z])/i;
+const ON_ATTR = /^on/i;
+const SAFE_STYLE_PROP = /^(?:--[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_-]*)$/;
+const CAMEL_UPPER = /[A-Z]/g;
+const NONCE_RE = /^[A-Za-z0-9+/_=-]{16,256}$/;
+const WHITESPACE_RE = /\s/;
 const MAX_NAME_CACHE = 1024;
 /** Validated tag names and their lower-case form. Templates reuse a small vocabulary. */
 const knownTags = new Map<string, string>();
@@ -321,8 +338,10 @@ function lowerTagName(tag: string): string {
 
 /** Deduplicate and normalise a class list, exactly as `[...new Set(tokens)].join(" ")` would. */
 function classTokens(value: string): string {
+  if (!value) return "";
   let normalized = knownClasses.get(value);
   if (normalized === undefined) {
+    if (!WHITESPACE_RE.test(value)) return value;
     normalized = [...new Set(value.split(/\s+/).filter(Boolean))].join(" ");
     if (value.length <= 256) {
       if (knownClasses.size >= 4096) knownClasses.clear();
@@ -384,7 +403,7 @@ function renderElement(vnode: VNode, context: SSRContext): Rendered {
     for (const property in props) {
       if (property === "children" || property === "key" || property === "ref" || property === "use" || property === "dangerouslySetInnerHTML") continue;
       const first = property.charCodeAt(0);
-      if ((first === 111 || first === 79) && /^on(?::|[a-z])/i.test(property)) continue;
+      if ((first === 111 || first === 79) && EVENT_PROP.test(property)) continue;
       if (
         (first === 98 && property.startsWith("bind:"))
         || (first === 97 && (property === "agentLabel" || property === "agentAction" || property === "agentId" || property === "agentDescription" || property === "agentHidden"))
@@ -470,7 +489,7 @@ function renderElement(vnode: VNode, context: SSRContext): Rendered {
   for (const property in props) {
     if (property === "children" || property === "key" || property === "ref" || property === "use" || property === "dangerouslySetInnerHTML") continue;
     const first = property.charCodeAt(0);
-    if ((first === 111 || first === 79) && /^on(?::|[a-z])/i.test(property)) continue;
+    if ((first === 111 || first === 79) && EVENT_PROP.test(property)) continue;
     const raw = props[property];
     if (control && (property === "value" || property === "bind:value")) {
       hasValue = true;
@@ -529,7 +548,7 @@ function renderElement(vnode: VNode, context: SSRContext): Rendered {
     const text = String(controlValue ?? "");
     context.text?.push(text);
     // HTML parsing removes one leading line feed from textarea content.
-    return `${openingTag(tag, attributes)}${/^[\r\n]/.test(text) ? "\n" : ""}${escapeText(text)}</${tag}>`;
+    return `${openingTag(tag, attributes)}${text.length > 0 && (text.charCodeAt(0) === 10 || text.charCodeAt(0) === 13) ? "\n" : ""}${escapeText(text)}</${tag}>`;
   }
 
   const rawHTML = props.dangerouslySetInnerHTML;
@@ -606,7 +625,7 @@ function resolveReactive(input: unknown): any {
 
 function resolveAgentAction(input: unknown): string {
   let value = input;
-  const seen = new Set<unknown>();
+  let seen: Set<unknown> | undefined;
   while (true) {
     try {
       return agentActionPath(value as AgentActionTarget);
@@ -616,8 +635,8 @@ function resolveAgentAction(input: unknown): string {
     if (!(isExpression(value) || isSignal(value) || typeof value === "function")) {
       return agentActionPath(value as AgentActionTarget);
     }
-    if (seen.has(value)) throw new Error("Circular reactive agent action during server rendering.");
-    seen.add(value);
+    if (seen?.has(value)) throw new Error("Circular reactive agent action during server rendering.");
+    (seen ??= new Set()).add(value);
     value = isExpression(value)
       ? value.read()
       : isSignal(value)
@@ -660,8 +679,8 @@ function normalizeClass(value: unknown): string {
 function styleProperty(name: string): string {
   let property = knownStyles.get(name);
   if (property === undefined) {
-    property = name.startsWith("--") ? name : name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-    if (!/^(?:--[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_-]*)$/.test(property)) throw new TypeError(`Unsafe CSS property: ${name}`);
+    property = name.startsWith("--") ? name : name.replace(CAMEL_UPPER, (letter) => `-${letter.toLowerCase()}`);
+    if (!SAFE_STYLE_PROP.test(property)) throw new TypeError(`Unsafe CSS property: ${name}`);
     if (knownStyles.size < MAX_NAME_CACHE) knownStyles.set(name, property);
   }
   return property;
@@ -686,7 +705,7 @@ function attributeFlags(name: string): number {
   let flags = knownAttributes.get(name);
   if (flags === undefined) {
     if (!SAFE_ATTRIBUTE.test(name)) throw new TypeError(`Unsafe HTML attribute name: ${name}`);
-    flags = (name.startsWith("aria-") ? 1 : 0) | (/^on/i.test(name) ? 2 : 0) | (isInertAttributeName(name) ? 0 : 4);
+    flags = (name.startsWith("aria-") ? 1 : 0) | (ON_ATTR.test(name) ? 2 : 0) | (isInertAttributeName(name) ? 0 : 4);
     if (knownAttributes.size < MAX_NAME_CACHE) knownAttributes.set(name, flags);
   }
   return flags;
@@ -766,7 +785,7 @@ function cssEscape(value: string): string {
 }
 
 function nonceAttribute(value: string): string {
-  if (!/^[A-Za-z0-9+/_=-]{16,256}$/.test(value)) {
+  if (!NONCE_RE.test(value)) {
     throw new TypeError("A CSP nonce must be a 16-256 character base64 or base64url value.");
   }
   return ` nonce="${escapeAttribute(value)}"`;

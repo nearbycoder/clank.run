@@ -4,6 +4,8 @@ import type { SQLiteDatabase, ReadDatabase, WriteDatabase, Id, DatabaseSchema } 
 import { McpToolError, type McpTool } from "./mcp.ts";
 import { readJsonRequest, readRequestBytes, requestOriginAllowed, RequestInputError } from "./security.ts";
 import { SQLITE_INTERNAL, withReviewedExecution } from "./sqlite-internal.ts";
+const REVIEWED_UTF8_ENCODER = new TextEncoder();
+const REVIEWED_UTF8_DECODER = new TextDecoder();
 
 export interface ReviewedActionContext<DB extends DatabaseSchema<any> = any> { readonly db: ReadDatabase<DB>; readonly auth: AuthRequest<any>; }
 export interface ReviewedActionWriteContext<DB extends DatabaseSchema<any> = any> { readonly db: WriteDatabase<DB>; readonly auth: AuthRequest<any>; }
@@ -569,7 +571,7 @@ export function openReviewedActions(database: SQLiteDatabase<any>, authRuntime: 
         let input: any;
         if (type.startsWith("application/x-www-form-urlencoded")) {
           // Read bounded bytes before refreshing the session at the decision boundary.
-          const raw = new TextDecoder().decode(await readRequestBytes(request, 8192));
+          const raw = REVIEWED_UTF8_DECODER.decode(await readRequestBytes(request, 8192));
           const form = new URLSearchParams(raw); input = Object.fromEntries(form);
           const proof = new Request(request.url, { method: "POST", headers: { origin: request.headers.get("origin") ?? "", "x-clank-csrf": String(input.csrf ?? "") } });
           await authRuntime.verifyCsrf(proof, auth);
@@ -644,7 +646,7 @@ function approvalMember(value:unknown):ReviewedApprovalMembership {
   return {scope:raw.scope,role:raw.role,version:raw.version,policyVersion:raw.policyVersion};
 }
 function parseQuorum(value:unknown):QuorumStamp {
-  if (typeof value!=='string' || new TextEncoder().encode(value).byteLength>4096) throw new AuthError('QUORUM_STATE','Invalid retained quorum policy.',503);
+  if (typeof value!=='string' || REVIEWED_UTF8_ENCODER.encode(value).byteLength>4096) throw new AuthError('QUORUM_STATE','Invalid retained quorum policy.',503);
   let raw:Record<string,any>;
   try {raw=exactQuorum(JSON.parse(value),['protocol','policy','scope','policyVersion']);}
   catch {throw new AuthError('QUORUM_STATE','Invalid retained quorum policy.',503);}
@@ -657,7 +659,7 @@ function parseQuorum(value:unknown):QuorumStamp {
   return {protocol:1,policy,scope:raw.scope,policyVersion:raw.policyVersion};
 }
 function parseVote(value:unknown):QuorumVote {
-  if (typeof value!=='string' || new TextEncoder().encode(value).byteLength>65536) throw new AuthError('QUORUM_STATE','Invalid retained approval vote.',503);
+  if (typeof value!=='string' || REVIEWED_UTF8_ENCODER.encode(value).byteLength>65536) throw new AuthError('QUORUM_STATE','Invalid retained approval vote.',503);
   let raw:Record<string,any>;
   try {raw=exactQuorum(JSON.parse(value),['protocol','planId','actorId','sessionId','member','policy','createdAt','expiresAt','revision','dependencies']);}
   catch {throw new AuthError('QUORUM_STATE','Invalid retained approval vote.',503);}
@@ -677,7 +679,7 @@ function parseVote(value:unknown):QuorumVote {
 function token(value: unknown): asserts value is string { if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$/u.test(value)) throw new TypeError("Invalid action identifier."); }
 function quorumToken(value:unknown):asserts value is string {if (typeof value!=='string' || !/^[A-Za-z0-9_-][A-Za-z0-9._:/@-]{0,199}$/u.test(value)) throw new AuthError('QUORUM_STATE','Invalid native quorum identifier.',503);}
 function sync<T>(value: T): T { if (value && typeof (value as any).then === "function") throw new TypeError("Reviewed callbacks must be synchronous and perform no external side effects."); return value; }
-function encode(value: unknown): string { const text = JSON.stringify(value); if (text === undefined || new TextEncoder().encode(text).byteLength > 65536) throw new TypeError("Reviewed values must be JSON up to 64 KiB."); return text; }
+function encode(value: unknown): string { const text = JSON.stringify(value); if (text === undefined || REVIEWED_UTF8_ENCODER.encode(text).byteLength > 65536) throw new TypeError("Reviewed values must be JSON up to 64 KiB."); return text; }
 export function renderApprovalInbox(plans: readonly ReviewedActionPlan[], prefix = "/__clank/approvals", csrf = ""): string {
   const escape = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Approval inbox</title>

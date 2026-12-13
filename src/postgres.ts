@@ -59,17 +59,19 @@ type Result = { rows: Array<Record<string,string|null>>; command: string; transa
 type Transport = { query(sql: string, values?: Array<string|null>, commit?: boolean): Result; close(): void; readonly poisoned: boolean };
 const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { fatal: true });
 const ID = /^[A-Za-z0-9_-]{8,128}$/u;
+const NATIVE_INT_RE = /^(0|[1-9][0-9]*)$/u;
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/u;
 
 function integer(value: unknown, minimum: number, maximum: number, name: string): number {
   if (!Number.isSafeInteger(value) || Number(value) < minimum || Number(value) > maximum) throw new TypeError(`Invalid PostgreSQL ${name}.`);
   return Number(value);
 }
 function nativeInteger(value: unknown): number {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)) throw new PostgresError("PG_CATALOG_INVALID");
+  if (typeof value !== "string" || !NATIVE_INT_RE.test(value)) throw new PostgresError("PG_CATALOG_INVALID");
   return integer(Number(value), 0, Number.MAX_SAFE_INTEGER, "native revision");
 }
 function ascii(value: unknown, name: string, maximum = 256): string {
-  if (typeof value !== "string" || value.length < 1 || value.length > maximum || !/^[\x20-\x7e]+$/u.test(value)) throw new TypeError(`PostgreSQL ${name} requires bounded printable ASCII.`);
+  if (typeof value !== "string" || value.length < 1 || value.length > maximum || !PRINTABLE_ASCII_RE.test(value)) throw new TypeError(`PostgreSQL ${name} requires bounded printable ASCII.`);
   return value;
 }
 function scalar(value: unknown): string {
@@ -87,9 +89,15 @@ function synchronous(value: unknown) {
 function canonicalSchema(value: any): any {
   if (Array.isArray(value)) return value.map(canonicalSchema);
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
-    key === "required" && Array.isArray(child) && child.every(entry => typeof entry === "string")
-      ? [...child].sort() : canonicalSchema(child)]));
+  const out: Record<string, unknown> = {};
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const child = value[key];
+    out[key] = key === "required" && Array.isArray(child) && child.every((entry: unknown) => typeof entry === "string")
+      ? [...child].sort()
+      : canonicalSchema(child);
+  }
+  return out;
 }
 
 async function connect(options: Required<Pick<PostgresOptions,"host"|"port"|"database"|"user"|"password"|"timeoutMs"|"maxRows"|"maxResponseBytes">> & { tls: NonNullable<PostgresOptions["tls"]> }): Promise<Transport> {

@@ -1362,6 +1362,20 @@ function unsupportedProtocol(id: JsonRpcId, requested: string): Response {
   );
 }
 
+const MCP_UTF8_ENCODER = new TextEncoder();
+const MCP_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const MCP_ALWAYS_ALLOWED = [
+  "accept",
+  "authorization",
+  "content-type",
+  "last-event-id",
+  "mcp-method",
+  "mcp-name",
+  "mcp-protocol-version",
+  "mcp-session-id",
+] as const;
+const MCP_ALWAYS_ALLOWED_SET = new Set<string>(MCP_ALWAYS_ALLOWED);
+
 function decodedMcpHeader(value: string | null): string | null {
   if (value === null) return null;
   if (!value.startsWith("=?base64?") || !value.endsWith("?=")) return value;
@@ -1372,7 +1386,7 @@ function decodedMcpHeader(value: string | null): string | null {
   try {
     const binary = atob(encoded);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return MCP_STRICT_UTF8.decode(bytes);
   } catch {
     return null;
   }
@@ -1450,7 +1464,7 @@ function rpcResult(
   extraHeaders?: Record<string, string>,
 ): Response {
   const body = JSON.stringify({ jsonrpc: "2.0", id, result });
-  if (new TextEncoder().encode(body).byteLength > maxBytes) {
+  if (MCP_UTF8_ENCODER.encode(body).byteLength > maxBytes) {
     return rpcHttpError(500, id, -32603, "MCP response exceeded the configured limit.");
   }
   return new Response(body, {
@@ -1517,20 +1531,10 @@ function browserCorsPreflight(request: Request): Response {
   if (headers.some((header) => !/^[!#$%&'*+.^_`|~0-9a-z-]+$/u.test(header))) {
     return rpcHttpError(400, null, -32600, "CORS request headers are invalid.");
   }
-  const alwaysAllowed = [
-    "accept",
-    "authorization",
-    "content-type",
-    "last-event-id",
-    "mcp-method",
-    "mcp-name",
-    "mcp-protocol-version",
-    "mcp-session-id",
-  ];
-  if (headers.some((header) => !alwaysAllowed.includes(header) && !/^mcp-param-[!#$%&'*+.^_`|~0-9a-z-]{1,128}$/u.test(header))) {
+  if (headers.some((header) => !MCP_ALWAYS_ALLOWED_SET.has(header) && !/^mcp-param-[!#$%&'*+.^_`|~0-9a-z-]{1,128}$/u.test(header))) {
     return rpcHttpError(400, null, -32600, "CORS request headers are not supported.");
   }
-  const allowedHeaders = [...new Set([...alwaysAllowed, ...headers])];
+  const allowedHeaders = [...new Set([...MCP_ALWAYS_ALLOWED, ...headers])];
   return new Response(null, {
     status: 204,
     headers: {
@@ -1618,7 +1622,7 @@ function normalizedContractMetadata(
     throw new TypeError("MCP contract metadata must be an object.");
   }
   const encoded = canonicalJson(value);
-  if (new TextEncoder().encode(encoded).byteLength > 256 * 1024) {
+  if (MCP_UTF8_ENCODER.encode(encoded).byteLength > 256 * 1024) {
     throw new TypeError("MCP contract metadata exceeds 262144 bytes.");
   }
   const freeze = (entry: unknown): unknown => {

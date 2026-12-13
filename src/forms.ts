@@ -378,9 +378,11 @@ export function createForm<Values extends FormValues, Result = unknown>(
     },
     focusFirstError(root = typeof document === "undefined" ? undefined : document) {
       if (!root) return false;
-      const invalid = new Set(
-        keys.filter((name) => fields.get(name)!.invalid.peek()).map(String),
-      );
+      const invalid = new Set<string>();
+      for (let i = 0; i < keys.length; i++) {
+        const name = keys[i]!;
+        if (fields.get(name)!.invalid.peek()) invalid.add(String(name));
+      }
       if (invalid.size === 0) return false;
       const escapedId = id.replace(/[^A-Za-z0-9_-]/g, "\\$&");
       const scope = typeof root.querySelector === "function"
@@ -442,8 +444,8 @@ function createField<Value>(
     onChange();
   };
   const describedBy = (description?: string) => () => {
-    const ids = [description, invalid.value ? errorId : undefined].filter(Boolean);
-    return ids.length ? ids.join(" ") : undefined;
+    const err = invalid.value ? errorId : "";
+    return description && err ? `${description} ${err}` : description || err || undefined;
   };
   const semantics = (
     options: { id?: string; agentId?: string; agentLabel?: string; describedBy?: string },

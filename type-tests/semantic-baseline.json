@@ -1,6 +1,6 @@
 {
   "typescript": "5.9.3",
-  "nodeTypes": "26.6.4",
+  "nodeTypes": "26.6.12",
   "baseCommit": "4b990199965204f1200fcd0fb4ca2b7eb0b02bbc",
   "diagnostics": {}
 }

@@ -1,5 +1,13 @@
 import type { LinuxHostCertificationOptions } from "./host-certification.ts";
 
+const FLEET_CAP_PATTERNS = [
+  /^CapEff:\s+([a-f0-9]+)$/m,
+  /^CapPrm:\s+([a-f0-9]+)$/m,
+  /^CapInh:\s+([a-f0-9]+)$/m,
+  /^CapBnd:\s+([a-f0-9]+)$/m,
+  /^CapAmb:\s+([a-f0-9]+)$/m,
+] as const;
+
 export type LocalProviderFleetScenarioKind = "takeover" | "lease-loss" | "slow-transport" | "disk-read-only" | "coordinator-restart" | "provider-restart";
 export interface LocalProviderFleetScenario {
   readonly protocol: "clank-fleet-scenario/1";
@@ -376,7 +384,7 @@ async function fleetWorker(): Promise<void> {
       ensure(proc.getuid() === uid && proc.geteuid() === uid && proc.getgid() === gid && proc.getegid() === gid && proc.getgroups().every((group: number) => group === gid));
       const status = String(await fs.readFile("/proc/self/status", "utf8"));
       ensure(/^Groups:[ \t]*$/m.test(status));
-      for (const field of ["CapEff", "CapPrm", "CapInh", "CapBnd", "CapAmb"]) ensure(BigInt(`0x${status.match(new RegExp(`^${field}:\\s+([a-f0-9]+)$`, "m"))?.[1] ?? "0"}`) === 0x201002n);
+      for (const pattern of FLEET_CAP_PATTERNS) ensure(BigInt(`0x${status.match(pattern)?.[1] ?? "0"}`) === 0x201002n);
       ensure(/^NoNewPrivs:\s+1$/m.test(status));
       await fs.mkdir(config.root, { recursive: true, mode: 0o700 }); await fs.mkdir(path.join(config.root, "docker-config"), { recursive: true, mode: 0o700 });
       // Pin roots through this mount before opening any provider descriptor.

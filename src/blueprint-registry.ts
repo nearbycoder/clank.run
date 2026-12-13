@@ -1,5 +1,8 @@
 import { defineApp, type AppBlueprint, type AppBlueprintInput } from "./blueprint.ts";
 
+const REGISTRY_UTF8_ENCODER = new TextEncoder();
+const REGISTRY_UTF8_DECODER = new TextDecoder();
+
 export type BlueprintRegistryKeyRole = "publisher" | "registry";
 
 export interface BlueprintPrivateKey {
@@ -536,7 +539,7 @@ async function fetchJson(url: URL, options: BlueprintRegistryFetchOptions): Prom
     const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
     if (contentType !== "application/json") throw new BlueprintRegistryError("CONTENT_TYPE_INVALID", "Blueprint registry responses must use application/json.");
     const bytes = await boundedResponseBytes(response, maxBytes);
-    try { return JSON.parse(new TextDecoder().decode(bytes)); }
+    try { return JSON.parse(REGISTRY_UTF8_DECODER.decode(bytes)); }
     catch { throw new BlueprintRegistryError("JSON_INVALID", "Blueprint registry returned invalid JSON."); }
   } catch (error) {
     if (error instanceof BlueprintRegistryError) throw error;
@@ -696,7 +699,7 @@ function canonical(value: unknown): string {
 }
 
 async function sha256(value: string): Promise<string> {
-  return sha256Bytes(new TextEncoder().encode(value));
+  return sha256Bytes(REGISTRY_UTF8_ENCODER.encode(value));
 }
 
 async function sha256Bytes(value: Uint8Array): Promise<string> {

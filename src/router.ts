@@ -195,13 +195,13 @@ export function matchRoutes(routes: RouteDefinition[], input: URL | string, base
     path = path.slice(normalizedBase.length) || "/";
   }
   for (const route of routes) {
-    const params = matchPath(route.path, path);
+    const params = matchCompiled(compilePath(route.path), path);
     if (params) {
       return {
         route,
         path: url.pathname,
         params,
-        query: queryRecord(url.searchParams),
+        query: url.search ? queryRecord(url.searchParams) : {},
         hash: url.hash.slice(1),
       };
     }

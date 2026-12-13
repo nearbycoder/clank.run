@@ -48,7 +48,7 @@ pruning when artifact capacity is full. A token limited to `read,deploy` cannot 
 storage. Rotate by creating a replacement token, updating the environment secret, verifying a
 successful workflow run, then revoking the old token. Never use an account-wide device token.
 
-The release workflow uses Node 24 with npm 11.18.0 and requests `id-token: write` only in the publish job. npm exchanges that GitHub OIDC identity for a short-lived credential and automatically produces package provenance for the public package.
+The release workflow uses Node 24 with npm 11.21.3 and requests `id-token: write` only in the publish job. npm exchanges that GitHub OIDC identity for a short-lived credential and automatically produces package provenance for the public package.
 
 The `clank` npm name belongs to an unrelated project. Do not publish or document it as the framework dependency; the brand command remains `clank`, while package imports use `@clank.run/framework`.
 

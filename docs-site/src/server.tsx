@@ -102,6 +102,10 @@ const searchEntries: SearchEntry[] = docs.map(({ slug, title, description, group
 // boot state, where it dominated page weight (and crawler egress).
 const searchIndexPath = `/assets/search-index.${manifest.assetVersion}.json`;
 const searchIndexJson = JSON.stringify(searchEntries);
+let docsApiJson: string | undefined;
+let cachedLlmsIndex: string | undefined;
+let cachedLlmsFull: string | undefined;
+let cachedSitemapXml: string | undefined;
 const appFiles = staticFiles(distRoot, { cacheControl: "public, max-age=31536000, immutable" });
 const vendorFiles = staticFiles(vendorRoot, { prefix: `/vendor/${manifest.assetVersion}`, cacheControl: "public, max-age=31536000, immutable" });
 
@@ -1013,7 +1017,7 @@ export const app = createApp({
       })
       : text("Documentation not found.\n", { status: 404 });
   })
-  .get("/api/docs.json", () => json({
+  .get("/api/docs.json", () => text(docsApiJson ??= JSON.stringify({
     protocol: manifest.protocol,
     frameworkVersion: manifest.frameworkVersion,
     canonicalOrigin,
@@ -1032,7 +1036,7 @@ export const app = createApp({
       raw: `${canonicalOrigin}/raw/${doc.slug}.md`,
       json: `${canonicalOrigin}/api/docs/${doc.slug}.json`,
     })),
-  }, { headers: { "cache-control": "public, max-age=3600" } }))
+  }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" } }))
   .get("/api/docs/:filename", ({ params }) => {
     const slug = params.filename.replace(/\.json$/u, "");
     const doc = docsBySlug.get(slug);
@@ -1052,14 +1056,16 @@ export const app = createApp({
       }, { headers: { "cache-control": "public, max-age=3600" } })
       : json({ error: { code: "DOC_NOT_FOUND", message: "Documentation not found." } }, { status: 404 });
   })
-  .get("/llms.txt", () => text(llmsIndex(), { headers: { "cache-control": "public, max-age=3600" } }))
-  .get("/llms-full.txt", () => text(llmsFull(), { headers: { "cache-control": "public, max-age=3600" } }))
+  .get("/llms.txt", () => text(cachedLlmsIndex ??= llmsIndex(), { headers: { "cache-control": "public, max-age=3600" } }))
+  .get("/llms-full.txt", () => text(cachedLlmsFull ??= llmsFull(), { headers: { "cache-control": "public, max-age=3600" } }))
   .get("/robots.txt", () => text(`User-agent: *\nAllow: /\nSitemap: ${canonicalOrigin}/sitemap.xml\n`))
   .get("/sitemap.xml", () => {
-    const urls = ["/", ...docs.map((doc) => `/docs/${doc.slug}`)];
-    const left = String.fromCharCode(60);
-    const xml = `${left}?xml version="1.0" encoding="UTF-8"?>${left}urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((path) => `${left}url>${left}loc>${escapeHtml(`${canonicalOrigin}${path}`)}${left}/loc>${left}/url>`).join("")}${left}/urlset>`;
-    return new Response(xml, {
+    if (!cachedSitemapXml) {
+      const urls = ["/", ...docs.map((doc) => `/docs/${doc.slug}`)];
+      const left = String.fromCharCode(60);
+      cachedSitemapXml = `${left}?xml version="1.0" encoding="UTF-8"?>${left}urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((path) => `${left}url>${left}loc>${escapeHtml(`${canonicalOrigin}${path}`)}${left}/loc>${left}/url>`).join("")}${left}/urlset>`;
+    }
+    return new Response(cachedSitemapXml, {
       headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" },
     });
   })

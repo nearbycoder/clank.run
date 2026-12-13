@@ -491,7 +491,7 @@ async function openRecovery(database: SQLiteDatabase<any>, options: PointInTimeR
           timely(); return bytes.subarray(0,length);
         } finally { await handle.close(); }
       };
-      const text = (bytes: Uint8Array) => new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+      const text = (bytes: Uint8Array) => PITR_STRICT_UTF8.decode(bytes);
       const epoch = JSON.parse(text(await read("epoch.json",65536)));
       const head = JSON.parse(text(await read("head.json",65536)));
       const checkpoint = head.checkpoint;
@@ -685,7 +685,7 @@ async function restoreArchive(archive: PointInTimeArchive, options: PointInTimeA
     }
     const text = (name:string) => {
       const bytes=decoded.get(name);if(!bytes || bytes.byteLength>65536)throw new Error("Recovery archive metadata is missing or oversized.");
-      return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+      return JSON.parse(PITR_STRICT_UTF8.decode(bytes));
     };
     const epoch=text("epoch.json"),head=text("head.json");
     if(epoch.manifest?.epoch!==captured.epoch || epoch.manifest?.keyId!==captured.keyId
@@ -734,7 +734,7 @@ export async function restorePointInTime(options: PointInTimeRestoreOptions): Pr
       const bytes = new Uint8Array(maximum + 1); let length = 0;
       while (length < bytes.length) { const read = await handle.read(bytes, length, bytes.length - length, length);current();if (!read.bytesRead) break; length += read.bytesRead; }
       if (length > maximum) throw new Error("Recovery archive entry exceeds its size bound.");
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+      return PITR_STRICT_UTF8.decode(bytes.subarray(0, length));
     } finally { await handle.close(); }
   };
   const directory = path.resolve(options.directory);
@@ -905,13 +905,17 @@ async function transferWorkspace<T>(targetPath:string,authority:()=>void,work:(c
     }
   }finally{try{await workspace?.close();}finally{await pinned.close();}}}
 }
+const PITR_UTF8_ENCODER = new TextEncoder();
+const PITR_UTF8_DECODER = new TextDecoder();
+const PITR_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 /** Stages a base once. It retains native capture metadata and never admits an application writer. */
 export async function stagePointInTimeTransfer(archive:PointInTimeArchive,options:PointInTimeTransferStageOptions):Promise<PointInTimeTransferResult>{
   const current=transferAuthority(options);current();
   const identity=transferIdentity(options.identity),key=keyBytes(options.encryptionKey),targetPath=options.targetPath;
   const expected=transferCursor({epoch:options.expectedEpoch,sequence:options.expectedSequence,digest:options.expectedDigest});
   const maxArchiveBytes=archiveBounds(options).bytes,encoded=JSON.stringify(archive);
-  if(new TextEncoder().encode(encoded).byteLength>maxArchiveBytes)throw new Error("Transfer base exceeds its byte bound.");
+  if(PITR_UTF8_ENCODER.encode(encoded).byteLength>maxArchiveBytes)throw new Error("Transfer base exceeds its byte bound.");
   const captured=JSON.parse(encoded) as PointInTimeArchive,operationId=options.operationId,maxEntries=options.maxEntries;
   try{return await transferWorkspace(targetPath,current,async({fs,path,crypto,target,root,anchoredTarget,anchoredRoot,directories,current})=>{
     const {authentication,...content}=captured;
@@ -925,12 +929,12 @@ export async function stagePointInTimeTransfer(archive:PointInTimeArchive,option
     const staged=path.join(root,"stage.sqlite");
     await restoreArchive(captured,{encryptionKey:key,targetPath:staged,confirmation:"restore point in time",throughSequence:expected.sequence,
       expectedEpoch:expected.epoch,expectedSequence:expected.sequence,expectedDigest:expected.digest,expectedBinding:identity.source,operationId,maxArchiveBytes,maxEntries,assertCurrent:current},async(files,manifest)=>{
-      const baseId=manifest.baseBackupId,envelope=files.get(`base/${baseId}/database.enc`)!,signed=JSON.parse(new TextDecoder().decode(files.get(`base/${baseId}/manifest.json`)!));
+      const baseId=manifest.baseBackupId,envelope=files.get(`base/${baseId}/database.enc`)!,signed=JSON.parse(PITR_UTF8_DECODER.decode(files.get(`base/${baseId}/manifest.json`)!));
       await fs.writeFile(`${anchoredRoot}/database.enc`,envelope,{flag:"wx",mode:0o600});current();
       await runSQLiteTask("recovery","prepareTransferBase",[staged,path.join(root,"database.enc"),signed,Array.from(key),baseId],directories);current();
       let replay=await runSQLiteTask<PointInTimeRestoreResult>("recovery","replayJournal",[staged,[],Array.from(key),expected.epoch,expected.sequence],directories);current();
       for(let sequence=1;sequence<=expected.sequence;sequence++){
-        replay=await runSQLiteTask<PointInTimeRestoreResult>("recovery","replayJournal",[staged,[new TextDecoder().decode(files.get(`${String(sequence).padStart(16,"0")}.json`))],Array.from(key),expected.epoch,expected.sequence],directories);current();
+        replay=await runSQLiteTask<PointInTimeRestoreResult>("recovery","replayJournal",[staged,[PITR_UTF8_DECODER.decode(files.get(`${String(sequence).padStart(16,"0")}.json`))],Array.from(key),expected.epoch,expected.sequence],directories);current();
       }
       const initialized=await runSQLiteTask<PointInTimeTransferResult>("recovery","initializeTransfer",[staged,identity,baseId,archiveSha256],directories);current();
       if(JSON.stringify(initialized.cursor)!==JSON.stringify(expected))throw new Error("Transfer base differs from its authenticated horizon.");
@@ -949,7 +953,7 @@ export async function applyPointInTimeTransfer(batch:PointInTimeTransferBatch,op
   const current=transferAuthority(options);current();
   const identity=transferIdentity(options.identity),expectedCursor=transferCursor(options.expectedCursor),limits=transferBounds(options),key=keyBytes(options.encryptionKey),targetPath=options.targetPath;
   const encoded=JSON.stringify(batch);
-  if(new TextEncoder().encode(encoded).byteLength>limits.bytes)throw new Error("Transfer batch exceeds its byte bound.");
+  if(PITR_UTF8_ENCODER.encode(encoded).byteLength>limits.bytes)throw new Error("Transfer batch exceeds its byte bound.");
   const captured=JSON.parse(encoded) as PointInTimeTransferBatch;
   try{return await transferWorkspace(targetPath,current,async({path,crypto,target,root,directories,current})=>{
     const {authentication,...content}=captured;

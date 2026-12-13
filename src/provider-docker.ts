@@ -10,6 +10,7 @@ import {
 } from "./linux-project-isolation.ts";
 import { captureLogLines } from "./security.ts";
 import { parseDeploymentConfig, type DeploymentConfig } from "./deploy.ts";
+const DOCKER_UTF8_ENCODER = new TextEncoder();
 import type { PreparedDeploymentRuntimeData } from "./provider-data.ts";
 import { platformColdFallbackResumeSelection, platformColdFallbackNoSweepSelection } from "./platform.ts";
 import { cleanupColdFallbackRoles } from "./provider-fallback-cold-native.ts";
@@ -723,7 +724,7 @@ export async function openDockerDeploymentRuntimeLauncher(
       record.port,
       launch.role,
     );
-    const envelope = new TextEncoder().encode(JSON.stringify(environment));
+    const envelope = DOCKER_UTF8_ENCODER.encode(JSON.stringify(environment));
     if (envelope.byteLength > MAX_ENVIRONMENT_BYTES) {
       throw new RangeError("Runtime environment envelope is too large.");
     }
@@ -1960,7 +1961,7 @@ function appendRuntimeLog(
     .replace(/\u0000/gu, "")
     .slice(0, MAX_RUNTIME_LOG_LINE);
   if (!message) return;
-  const bytes = new TextEncoder().encode(message).byteLength;
+  const bytes = DOCKER_UTF8_ENCODER.encode(message).byteLength;
   const entry = Object.freeze({
     sequence: record.nextLogSequence++,
     createdAt: Date.now(),
@@ -1979,7 +1980,7 @@ function appendRuntimeLog(
     if (!removed) break;
     record.logBytes = Math.max(
       0,
-      record.logBytes - new TextEncoder().encode(removed.message).byteLength,
+      record.logBytes - DOCKER_UTF8_ENCODER.encode(removed.message).byteLength,
     );
     record.logsTruncated = true;
   }

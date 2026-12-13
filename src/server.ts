@@ -406,20 +406,23 @@ export function cors<State extends Record<string, unknown> = Record<string, unkn
   if (options.credentials && (options.origin === undefined || options.origin === "*")) {
     throw new TypeError("CORS credentials require an explicit origin, origin list, or origin callback.");
   }
+  const configured = options.origin ?? "*";
+  const configuredSet = Array.isArray(configured) && configured.length > 4 ? new Set(configured) : null;
+  const allowMethods = (options.methods ?? ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]).join(", ");
+  const allowHeaders = (options.headers ?? ["content-type", "authorization"]).join(", ");
   return async ({ request }, next) => {
     const response = request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await next();
     const headers = new Headers(response.headers);
     const incomingOrigin = request.headers.get("origin");
-    const configured = options.origin ?? "*";
     const allowedOrigin = typeof configured === "function"
       ? configured(incomingOrigin, request)
       : Array.isArray(configured)
-        ? incomingOrigin && configured.includes(incomingOrigin) ? incomingOrigin : null
+        ? incomingOrigin && (configuredSet ? configuredSet.has(incomingOrigin) : configured.includes(incomingOrigin)) ? incomingOrigin : null
         : configured === "*" ? "*" : incomingOrigin === configured ? configured : null;
     if (allowedOrigin) headers.set("access-control-allow-origin", allowedOrigin);
     if (configured !== "*") appendVary(headers, "Origin");
-    headers.set("access-control-allow-methods", (options.methods ?? ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]).join(", "));
-    headers.set("access-control-allow-headers", (options.headers ?? ["content-type", "authorization"]).join(", "));
+    headers.set("access-control-allow-methods", allowMethods);
+    headers.set("access-control-allow-headers", allowHeaders);
     if (options.credentials) headers.set("access-control-allow-credentials", "true");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   };
@@ -479,7 +482,13 @@ export function logger<State extends Record<string, unknown> = Record<string, un
 
 function appendVary(headers: Headers, value: string): void {
   const current = headers.get("vary");
-  const values = new Set((current ?? "").split(",").map((entry) => entry.trim()).filter(Boolean));
+  if (!current) { headers.set("vary", value); return; }
+  if (current === value) return;
+  const values = new Set<string>();
+  for (const entry of current.split(",")) {
+    const trimmed = entry.trim();
+    if (trimmed) values.add(trimmed);
+  }
   values.add(value);
   headers.set("vary", [...values].join(", "));
 }

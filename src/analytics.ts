@@ -309,7 +309,7 @@ export async function openAnalytics<Definition extends AnalyticsDefinition<any, 
   const internal = database?.[SQLITE_INTERNAL];
   if (!internal) throw new TypeError("openAnalytics() requires an open Clank SQLite database.");
   const secret = typeof options?.identitySecret === "string"
-    ? new TextEncoder().encode(options.identitySecret)
+    ? ANALYTICS_UTF8_ENCODER.encode(options.identitySecret)
     : options?.identitySecret instanceof Uint8Array
       ? new Uint8Array(options.identitySecret)
       : new Uint8Array();
@@ -847,8 +847,10 @@ function base64UrlDecode(value: string): Uint8Array {
   return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
 }
 
+const ANALYTICS_UTF8_ENCODER = new TextEncoder();
+
 function byteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return typeof Buffer === "function" ? Buffer.byteLength(value, "utf8") : ANALYTICS_UTF8_ENCODER.encode(value).byteLength;
 }
 
 function finiteTimestamp(value: unknown, path: string): number {

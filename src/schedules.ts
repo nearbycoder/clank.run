@@ -26,13 +26,30 @@ function calendar(value: string): number {
   if (!Number.isFinite(valueAt) || valueAt < 0 || valueAt > Date.UTC(2100, 0, 1) || new Date(valueAt).toISOString().slice(0, 10) !== value) throw new TypeError("Schedule dates must be real dates between 1970 and 2100.");
   return valueAt;
 }
+const SCHEDULE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function formatter(timeZone: string): Intl.DateTimeFormat {
   if (typeof timeZone !== "string" || !timeZone || timeZone.length > 100) throw new TypeError("A named time zone is required.");
-  return new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  let cached = SCHEDULE_FORMATTERS.get(timeZone);
+  if (!cached) {
+    cached = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    if (SCHEDULE_FORMATTERS.size >= 256) SCHEDULE_FORMATTERS.clear();
+    SCHEDULE_FORMATTERS.set(timeZone, cached);
+  }
+  return cached;
 }
 function wall(at: number, format: Intl.DateTimeFormat): number {
-  const values = Object.fromEntries(format.formatToParts(at).filter(part => part.type !== "literal").map(part => [part.type, Number(part.value)]));
-  return Date.UTC(values.year!, values.month! - 1, values.day!, values.hour!, values.minute!, values.second!);
+  let year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  for (const part of format.formatToParts(at)) {
+    const t = part.type;
+    if (t === "year") year = Number(part.value);
+    else if (t === "month") month = Number(part.value);
+    else if (t === "day") day = Number(part.value);
+    else if (t === "hour") hour = Number(part.value);
+    else if (t === "minute") minute = Number(part.value);
+    else if (t === "second") second = Number(part.value);
+  }
+  return Date.UTC(year, month - 1, day, hour, minute, second);
 }
 export function validateRecurrenceRule(value: RecurrenceRule): Readonly<RecurrenceRule> {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !["frequency", "interval", "startDate", "time", "timeZone", "weekdays", "dayOfMonth", "endDate", "exceptionDates", "overlap"].includes(key))) throw new TypeError("Invalid recurrence rule.");

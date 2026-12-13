@@ -2,6 +2,8 @@ import {AuthError, type AuthClient, type AuthRequest, type AuthRuntime} from "./
 import type {SQLiteDatabase} from "./backend.ts";
 import {SQLITE_INTERNAL, schemaLookup, type SQLiteInternal} from "./sqlite-internal.ts";
 
+const POLICY_UTF8_ENCODER = new TextEncoder();
+
 export type OrganizationFactorRequirement = "none" | "mfa-or-passkey" | "passkey";
 export interface OrganizationSecurityRequirements {
   readonly factor: OrganizationFactorRequirement;
@@ -332,7 +334,7 @@ export function openOrganizationSecurityPolicies(database: SQLiteDatabase<any>, 
     },
     recover(organizationId, caller, value) {
       check(); identifier(organizationId); const input = exact(value, ["ownerId", "confirmation", "reason", "expectedVersion", "operationId"]), ownerId = identifier(input.ownerId), expected = number(input.expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1), operationId = identifier(input.operationId);
-      if (input.confirmation !== organizationId || typeof input.reason !== "string" || input.reason.trim().length < 10 || new TextEncoder().encode(input.reason).length > 500 || /[\u0000-\u001f\u007f]/u.test(input.reason)) policyError("ORGANIZATION_POLICY_INPUT", "Confirm the organization and record a recovery reason.", 422);
+      if (input.confirmation !== organizationId || typeof input.reason !== "string" || input.reason.trim().length < 10 || POLICY_UTF8_ENCODER.encode(input.reason).length > 500 || /[\u0000-\u001f\u007f]/u.test(input.reason)) policyError("ORGANIZATION_POLICY_INPUT", "Confirm the organization and record a recovery reason.", 422);
       const recovery = () => {const current = currentSession(caller); auth.requireFreshAuthentication(current, 300000); if (!options.authorizeRecovery || !options.recoverOwner) policyError("ORGANIZATION_POLICY_RECOVERY_DISABLED", "Independent operator recovery is not configured."); effect(options.authorizeRecovery!(current, organizationId)); return current;};
       recovery(); const intent = JSON.stringify({kind: "recover", ownerId, confirmation: organizationId, reason: input.reason, expectedVersion: expected});
       return sql.transaction(changes => {

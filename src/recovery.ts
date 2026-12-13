@@ -112,8 +112,10 @@ export interface BackupObjectRepositoryOptions {
 }
 
 const BACKUP_ID = /^bk_[0-9]{13}_[A-Za-z0-9_-]{12,64}$/u;
-const MAGIC = new TextEncoder().encode("CLNKBK1\n");
-const SQLITE_HEADER = new TextEncoder().encode("SQLite format 3\0");
+const REC_UTF8_ENCODER = new TextEncoder();
+const REC_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const MAGIC = REC_UTF8_ENCODER.encode("CLNKBK1\n");
+const SQLITE_HEADER = REC_UTF8_ENCODER.encode("SQLite format 3\0");
 const OBJECT_CATALOG_PROTOCOL = "clank-backup-catalog/1" as const;
 const OBJECT_CONTENT_TYPE = "application/vnd.clank.backup-chunk";
 const CATALOG_CONTENT_TYPE = "application/vnd.clank.backup-catalog+json";
@@ -164,7 +166,7 @@ Object.defineProperty(openBackupManager,SQLITE_INTERNAL,{value:Object.freeze({as
     const digest=await checked(()=>fileDigest(plain,maximum,current));
     const database=await checked(()=>runSQLiteTask<any>("inspection","inspectSQLite",[snapshot],pins,token));
     const manifest:BackupManifest={protocol:"clank-backup/1",id,source:path.basename(context.path),createdAt:Date.now(),reason:"point-in-time recovery epoch",databaseBytes:digest.bytes,databaseSha256:digest.sha256,databaseRevision:database.revision,migrationCount:database.migrationCount,latestMigration:database.latestMigration,encryption:{algorithm:"AES-256-GCM",keyId:context.binding.capture.keyId}};
-    const encoded=JSON.stringify(manifest),aad=new TextEncoder().encode(encoded),envelope=stage.anchor+"/database.enc",manifestFile=stage.anchor+"/manifest.json";
+    const encoded=JSON.stringify(manifest),aad=REC_UTF8_ENCODER.encode(encoded),envelope=stage.anchor+"/database.enc",manifestFile=stage.anchor+"/manifest.json";
     await checked(()=>encryptFile(plain,envelope,key!,aad,current));
     const mac=await checked(()=>hmac(encoded,key!,current));
     await checked(()=>fs.writeFile(manifestFile,JSON.stringify({manifest,mac})+"\n",{mode:0o600,flag:"wx"}));
@@ -252,7 +254,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
         locations.envelope,
         temporary,
         key,
-        new TextEncoder().encode(JSON.stringify(manifest)),
+        REC_UTF8_ENCODER.encode(JSON.stringify(manifest)),
       );
       const file = await fileDigest(temporary, maxDatabaseBytes);
       if (file.bytes !== manifest.databaseBytes || file.sha256 !== manifest.databaseSha256) {
@@ -327,7 +329,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
           snapshot,
           locations.envelope,
           key,
-          new TextEncoder().encode(encoded),
+          REC_UTF8_ENCODER.encode(encoded),
         );
         await fs.writeFile(
           locations.manifest,
@@ -386,7 +388,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
           snapshot.bytes,
           locations.envelope,
           key,
-          new TextEncoder().encode(encoded),
+          REC_UTF8_ENCODER.encode(encoded),
         );
         await fs.writeFile(
           locations.manifest,
@@ -397,7 +399,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
           const verified = await decryptBytes(
             locations.envelope,
             key,
-            new TextEncoder().encode(encoded),
+            REC_UTF8_ENCODER.encode(encoded),
             maxDatabaseBytes,
           );
           if (
@@ -453,7 +455,7 @@ async function openLocalBackupManager(options: BackupManagerOptions, assertCurre
       const bytes = await decryptBytes(
         pathsFor(id).envelope,
         key,
-        new TextEncoder().encode(JSON.stringify(manifest)),
+        REC_UTF8_ENCODER.encode(JSON.stringify(manifest)),
         maxDatabaseBytes,
       );
       const sha256 = await sha256Bytes(bytes);
@@ -639,7 +641,7 @@ async function openObjectBackupManager(options: BackupManagerOptions, assertCurr
     await assertStoredObject(stored, catalogKey, MAX_CATALOG_BYTES, CATALOG_CONTENT_TYPE);
     let signed: unknown;
     try {
-      signed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(stored.bytes));
+      signed = JSON.parse(REC_STRICT_UTF8.decode(stored.bytes));
     } catch {
       throw new Error("Object backup catalog is invalid.");
     }
@@ -680,7 +682,7 @@ async function openObjectBackupManager(options: BackupManagerOptions, assertCurr
         right.manifest.createdAt - left.manifest.createdAt || right.id.localeCompare(left.id)),
     };
     const encoded = JSON.stringify(catalog);
-    const bytes = new TextEncoder().encode(
+    const bytes = REC_UTF8_ENCODER.encode(
       `${JSON.stringify({ catalog, mac: await hmac(encoded, key) }, null, 2)}\n`,
     );
     if (bytes.byteLength > MAX_CATALOG_BYTES) {
@@ -1758,7 +1760,7 @@ function validateManifest(value: unknown, expectedId: string): BackupManifest {
 }
 
 async function encryptionKey(value: string | Uint8Array): Promise<Uint8Array> {
-  const input = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+  const input = typeof value === "string" ? REC_UTF8_ENCODER.encode(value) : new Uint8Array(value);
   if (input.byteLength < 32) throw new TypeError("Backup encryption key must contain at least 32 bytes.");
   return new Uint8Array(await crypto.subtle.digest("SHA-256", input));
 }
@@ -1766,13 +1768,13 @@ async function encryptionKey(value: string | Uint8Array): Promise<Uint8Array> {
 async function hmac(value: string, key: Uint8Array,current?:()=>void): Promise<string> {
   current?.();
   const imported = await crypto.subtle.importKey("raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);current?.();
-  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", imported, new TextEncoder().encode(value)));current?.();
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", imported, REC_UTF8_ENCODER.encode(value)));current?.();
   return base64Url(bytes);
 }
 
 async function safeEqual(left: string, right: string): Promise<boolean> {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
+  const leftBytes = REC_UTF8_ENCODER.encode(left);
+  const rightBytes = REC_UTF8_ENCODER.encode(right);
   if (leftBytes.byteLength !== rightBytes.byteLength) return false;
   let difference = 0;
   for (let index = 0; index < leftBytes.byteLength; index++) difference |= leftBytes[index] ^ rightBytes[index];

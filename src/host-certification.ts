@@ -3,6 +3,7 @@ import { createLinuxDockerNetworkPlan, enforceLinuxProjectDiskQuota, type Docker
 import { applyMigrations } from "./migrations.ts";
 import { pinSQLiteDirectory } from "./sqlite-sandbox.ts";
 import { parseDeploymentConfig } from "./deploy.ts";
+const CERT_UTF8 = new TextEncoder();
 
 /** V1 certifies bounded static policies on an explicitly disposable Linux host. */
 export interface LinuxHostCertificationProfile {
@@ -139,7 +140,7 @@ async function command(executable: string, args: readonly string[], signal?: Abo
     const child = spawn(executable, executable === "/usr/bin/docker" ? ["--host", "unix:///var/run/docker.sock", ...args] : args, { stdio: ["ignore", "pipe", "pipe"], env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C", NODE_NO_WARNINGS: "1" }, signal });
     let output = "", bytes = 0, stderrBytes = 0, failure: Error | undefined;
     const timer = setTimeout(() => { failure = new Error("Certification command deadline."); child.kill("SIGKILL"); }, timeout);
-    child.stdout.setEncoding("utf8"); child.stdout.on("data", (part: string) => { bytes += new TextEncoder().encode(part).byteLength; if (bytes > MB) { failure = new Error("Certification command output bound."); child.kill("SIGKILL"); } else output += part; });
+    child.stdout.setEncoding("utf8"); child.stdout.on("data", (part: string) => { bytes += typeof Buffer === "function" ? Buffer.byteLength(part, "utf8") : CERT_UTF8.encode(part).byteLength; if (bytes > MB) { failure = new Error("Certification command output bound."); child.kill("SIGKILL"); } else output += part; });
     child.stderr.on("data", (value: any) => { stderrBytes += value.byteLength; if (stderrBytes > MB) { failure = new Error("Certification command output bound."); child.kill("SIGKILL"); } }); child.on("error", (error: Error) => { failure ??= error; });
     child.once("close", (code: number | null) => { clearTimeout(timer); if (failure) reject(failure); else if (code !== 0 || stderrBytes) reject(new Error("Certification command denied or failed.")); else resolve(output); });
   });
@@ -290,7 +291,7 @@ export async function inspectLinuxHostCertification(options: LinuxHostCertificat
       const value = JSON.parse(snapshot);
       object(value, ["report", "signature"]);
       const expected = crypto.createHmac("sha256", await authenticationKey(pinned.anchor, false)).update(JSON.stringify(value.report)).digest("hex");
-      if (typeof value.signature !== "string" || !/^[a-f0-9]{64}$/.test(value.signature) || !crypto.timingSafeEqual(new TextEncoder().encode(value.signature), new TextEncoder().encode(expected))) return result("invalid-report");
+      if (typeof value.signature !== "string" || !/^[a-f0-9]{64}$/.test(value.signature) || !crypto.timingSafeEqual(CERT_UTF8.encode(value.signature), CERT_UTF8.encode(expected))) return result("invalid-report");
       report = value.report;
       object(report, ["protocol", "id", "status", "createdAt", "expiresAt", "bootUptimeMs", "policyDigest", "hostDigest", "checks"]);
       ensure(typeof report.id === "string" && /^[a-f0-9-]{36}$/.test(report.id) && /^[a-f0-9]{64}$/.test(report.policyDigest) && /^[a-f0-9]{64}$/.test(report.hostDigest), "Invalid certification identity.");

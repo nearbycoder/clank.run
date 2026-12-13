@@ -517,6 +517,10 @@ const COMPRESSIBLE_TYPES = new Set([
   "image/svg+xml",
 ]);
 const COMPRESSION_MIN_BYTES = 1024;
+const NO_TRANSFORM_RE = /(?:^|,)\s*no-transform\s*(?:,|$)/iu;
+const VARY_ACCEPT_ENCODING_RE = /(?:^|,)\s*(?:\*|accept-encoding)\s*(?:,|$)/iu;
+const TOKEN_BR_RE = /(?:^|,)\s*br\s*(?:,|$)/i;
+const TOKEN_GZIP_RE = /(?:^|,)\s*gzip\s*(?:,|$)/i;
 
 /**
  * Choose a response encoding and rewrite headers for it. Returns null and
@@ -534,13 +538,13 @@ function negotiateCompression(
   if (response.headers.has("content-encoding") || response.headers.has("content-range")) return null;
   const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (!type || !COMPRESSIBLE_TYPES.has(type)) return null;
-  if (/(?:^|,)\s*no-transform\s*(?:,|$)/iu.test(response.headers.get("cache-control") ?? "")) return null;
+  if (NO_TRANSFORM_RE.test(response.headers.get("cache-control") ?? "")) return null;
   const length = response.headers.get("content-length");
   if (length !== null && Number(length) < COMPRESSION_MIN_BYTES) return null;
   // The representation now depends on Accept-Encoding even when this client
   // receives identity bytes, so shared caches must key on it.
   const vary = String(outgoing.getHeader("vary") ?? "");
-  if (!/(?:^|,)\s*(?:\*|accept-encoding)\s*(?:,|$)/iu.test(vary)) {
+  if (!VARY_ACCEPT_ENCODING_RE.test(vary)) {
     outgoing.setHeader("vary", vary ? `${vary}, Accept-Encoding` : "Accept-Encoding");
   }
   const encoding = preferredEncoding(acceptEncoding);
@@ -554,6 +558,11 @@ function negotiateCompression(
 
 function preferredEncoding(header: string | null): "br" | "gzip" | null {
   if (!header) return null;
+  if (!header.includes(";") && !header.includes("*")) {
+    if (TOKEN_BR_RE.test(header)) return "br";
+    if (TOKEN_GZIP_RE.test(header)) return "gzip";
+    return null;
+  }
   const weights = new Map<string, number>();
   for (const part of header.split(",")) {
     const [rawName, ...parameters] = part.trim().toLowerCase().split(";");

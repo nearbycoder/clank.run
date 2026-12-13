@@ -1,6 +1,8 @@
 import { defineBucket, type BucketVersionPolicy } from "./buckets.ts";
 import { workspaceTablesSource, workspaceFunctionsSource, guardedDatabaseSource } from "./blueprint-workspaces.ts";
 
+const BLUEPRINT_UTF8 = new TextEncoder();
+
 export type AppFieldType =
   | "string"
   | "text"
@@ -341,8 +343,8 @@ export function generateAppFiles(
         },
         dependencies: { "@clank.run/framework": frameworkDependency },
         devDependencies: {
-          "@tailwindcss/cli": "^4.2.4",
-          tailwindcss: "^4.2.4",
+          "@tailwindcss/cli": "^4.3.5",
+          tailwindcss: "^4.3.5",
         },
       }),
     },
@@ -932,7 +934,7 @@ export async function createAppPlan(
   for (const file of files) {
     plannedFiles.push({
       path: file.path,
-      bytes: new TextEncoder().encode(file.contents).byteLength,
+      bytes: BLUEPRINT_UTF8.encode(file.contents).byteLength,
       sha256: await sha256(file.contents),
     });
   }
@@ -3757,7 +3759,7 @@ function canonical(value: unknown): string {
 }
 
 async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const digest = await crypto.subtle.digest("SHA-256", BLUEPRINT_UTF8.encode(value));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 

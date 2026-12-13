@@ -460,19 +460,9 @@ function hydrateElement(parent: Node, vnode: VNode, cursor: HydrationCursor, con
       (ref as ReactiveSignal<Element | null>).value = node;
     }
   } catch (error) {
-    cleanupAfterError(error, [
-      () => children?.dispose(false),
-      ...cleanups.splice(0).reverse(),
-      clearRef,
-    ]);
+    cleanupAfterError(error, [() => children?.dispose(false), ...drainCleanups(cleanups), clearRef]);
   }
-  return simpleMount([node], () => {
-    cleanupAll([
-      () => children?.dispose(false),
-      ...cleanups.splice(0).reverse(),
-      clearRef,
-    ]);
-  });
+  return simpleMount([node], () => cleanupAll([() => children?.dispose(false), ...drainCleanups(cleanups), clearRef]));
 }
 
 function expectComment(parent: Node, cursor: HydrationCursor, data: string, context: MountContext): Comment {
@@ -562,7 +552,7 @@ class ElementMount implements Mounted {
     const cleanups = this.cleanups;
     try {
       if (!cleanups && !this.refAssigned) this.children?.dispose(false);
-      else cleanupAll([() => this.children?.dispose(false), ...(cleanups ? cleanups.splice(0).reverse() : []), () => this.clearRef()]);
+      else cleanupAll([() => this.children?.dispose(false), ...drainCleanups(cleanups), () => this.clearRef()]);
     } finally {
       if (remove) this.element.parentNode?.removeChild(this.element);
     }
@@ -1227,7 +1217,7 @@ function mountElement(parent: Node, vnode: VNode, before: Node | null, context: 
     }
   } catch (error) {
     cleanupAfterError(error, [
-      () => mount.children?.dispose(), ...(cleanups ? cleanups.splice(0).reverse() : []), () => mount.clearRef(),
+      () => mount.children?.dispose(), ...drainCleanups(cleanups), () => mount.clearRef(),
       () => element.parentNode?.removeChild(element),
     ]);
   }
@@ -1271,20 +1261,10 @@ function bindClassProperties(element: Element, props: Record<string, unknown>): 
     return undefined;
   }
   return effect(() => {
-    const tokens = new Set<string>();
-    if (hasBase) {
-      for (const token of normalizeClass(resolve(baseInput)).split(/\s+/).filter(Boolean)) tokens.add(token);
-    }
-    if (hasList) {
-      const list = resolve(listInput);
-      if (list && typeof list === "object") {
-        for (const [names, enabled] of Object.entries(list as Record<string, unknown>)) {
-          if (!Boolean(resolve(enabled))) continue;
-          for (const token of names.split(/\s+/).filter(Boolean)) tokens.add(token);
-        }
-      }
-    }
-    const value = [...tokens].join(" ");
+    const base = hasBase ? normalizeClass(resolve(baseInput)) : "";
+    const list = hasList ? resolve(listInput) : null;
+    const extra = list && typeof list === "object" && !Array.isArray(list) ? normalizeClass(list) : "";
+    const value = classTokens(base && extra ? `${base} ${extra}` : base || extra);
     if (value) { if (element.getAttribute("class") !== value) element.setAttribute("class", value); }
     else if (element.hasAttribute("class")) element.removeAttribute("class");
   });
@@ -1302,9 +1282,9 @@ function bindProperty(element: Element, name: string, input: unknown): Cleanup |
         if (typeof cleanup === "function") cleanups.push(cleanup);
       }
     } catch (error) {
-      cleanupAfterError(error, cleanups.splice(0).reverse());
+      cleanupAfterError(error, drainCleanups(cleanups));
     }
-    return () => cleanupAll(cleanups.splice(0).reverse());
+    return () => cleanupAll(drainCleanups(cleanups));
   }
   if (name.startsWith("bind:")) return bindTwoWay(element, name.slice(5), input);
   if (isEventProperty(name)) {
@@ -1587,15 +1567,18 @@ function setAttributeValue(element: Element, name: string, value: unknown): void
   if (element.getAttribute(name) !== next) element.setAttribute(name, next);
 }
 
-function isInteractiveElement(element: Element): boolean {
-  return ["A", "BUTTON", "INPUT", "SELECT", "SUMMARY", "TEXTAREA"].includes(element.tagName);
+const INTERACTIVE = new Set(["A", "BUTTON", "INPUT", "SELECT", "SUMMARY", "TEXTAREA"]);
+function drainCleanups(list?: Cleanup[]): Cleanup[] {
+  return list && list.length ? list.splice(0).reverse() : [];
 }
+function isInteractiveElement(element: Element): boolean { return INTERACTIVE.has(element.tagName); }
 
 const knownClasses = new Map<string, string>();
-
 function classTokens(value: string): string {
+  if (!value) return "";
   let normalized = knownClasses.get(value);
   if (normalized === undefined) {
+    if (!/\s/.test(value)) return value;
     normalized = [...new Set(value.split(/\s+/).filter(Boolean))].join(" ");
     if (value.length <= 256) {
       if (knownClasses.size >= 2048) knownClasses.clear();
@@ -1607,14 +1590,17 @@ function classTokens(value: string): string {
 
 function normalizeClass(value: unknown): string {
   if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map(normalizeClass).filter(Boolean).join(" ");
-  if (value && typeof value === "object") {
-    return Object.entries(value as Record<string, unknown>)
-      .filter(([, enabled]) => Boolean(resolve(enabled)))
-      .map(([name]) => name)
-      .join(" ");
+  let out = "";
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) { const p = normalizeClass(value[i]); if (p) out = out ? `${out} ${p}` : p; }
+    return out;
   }
-  return value === null || value === undefined || value === false ? "" : String(value);
+  if (value && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    for (const k in rec) if (Object.hasOwn(rec, k) && Boolean(resolve(rec[k]))) out = out ? `${out} ${k}` : k;
+    return out;
+  }
+  return value == null || value === false ? "" : String(value);
 }
 
 export function onMount(callback: () => void | Cleanup): void {

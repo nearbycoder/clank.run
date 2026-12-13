@@ -52,7 +52,7 @@ function remObs(s: Source, o: Observer): void {
   if (x === o) s.obs = null;
   else if (Array.isArray(x)) {
     const i = x.indexOf(o);
-    if (i >= 0) { x.splice(i, 1); if (!x.length) s.obs = null; }
+    if (i >= 0) { x.splice(i, 1); s.obs = x.length > 1 ? x : x[0] ?? null; }
   }
 }
 
@@ -488,16 +488,17 @@ export function createRoot<T>(cb: (dispose: Cleanup) => T): T {
     if (!scope.active) return;
     scope.active = false;
     if (!scope.cleanups.length) return;
-    const errs: unknown[] = [];
-    const prev = curObs;
+    let errs: unknown[] | undefined;
+    const prev = curObs, cls = scope.cleanups;
     curObs = null;
+    scope.cleanups = [];
     try {
-      for (const cl of scope.cleanups.splice(0).reverse()) {
-        try { cl(); } catch (err) { errs.push(err); }
-      }
+      for (let i = cls.length - 1; i >= 0; i--) try { cls[i]!(); } catch (err) { (errs ??= []).push(err); }
     } finally { curObs = prev; }
-    if (errs.length === 1) throw errs[0];
-    if (errs.length > 1) throw new AggregateError(errs, "Multiple Clank cleanup callbacks failed.");
+    if (errs) {
+      if (errs.length === 1) throw errs[0];
+      throw new AggregateError(errs, "Multiple Clank cleanup callbacks failed.");
+    }
   };
   dispose[ROOT_CLEANUP_STATE] = scope;
   curScope = scope;

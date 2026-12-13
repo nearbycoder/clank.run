@@ -1,5 +1,9 @@
 import { computed, effect, signal, transaction, type Cleanup, type Computed, type ReactiveSignal } from "./core.ts";
 import { useDirection } from "./ui-composition.ts";
+let sharedCompletionCollator: Intl.Collator | undefined;
+function getCompletionCollator(): Intl.Collator {
+  return (sharedCompletionCollator ??= new Intl.Collator(undefined, { usage: "search", sensitivity: "base" }));
+}
 import { type FieldController } from "./ui-fields.ts";
 import {
   createControllableState,
@@ -616,7 +620,7 @@ function createEditableSelection<Value>(
     throw new TypeError("Completion mode must be none, list, inline, or both.");
   }
   const inlineCompletion = completionMode === "inline" || completionMode === "both";
-  const completionCollator = new Intl.Collator(undefined, { usage: "search", sensitivity: "base" });
+  const completionCollator = getCompletionCollator();
   const fieldSelectionValue = () => {
     const current = selectionField!.value.value;
     if (autocomplete && multiple && !Array.isArray(current)) {

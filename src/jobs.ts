@@ -1655,7 +1655,7 @@ export function openJobs<Definition extends JobSystemDefinition<any, any>>(
       if (!run || !workflow || step?.kind !== "workflow-wait" || run.definition_hash !== workflowDefinitionRevision(workflow)
         || step.mode !== wait.mode) throw new WorkflowWaitError("WAIT_DEFINITION", "Current workflow definition is required.");
       const expected = waitToken(wait);
-      if (!waitCrypto.timingSafeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(input.resumeToken))) {
+      if (!waitCrypto.timingSafeEqual(JOBS_UTF8_ENCODER.encode(expected), JOBS_UTF8_ENCODER.encode(input.resumeToken))) {
         throw new WorkflowWaitError("WAIT_TOKEN", "Workflow wait token is invalid.");
       }
       const review = currentReviewedExecution(internal);
@@ -3670,12 +3670,17 @@ function cronNumber(
   return value;
 }
 
+const JOBS_UTF8_ENCODER = new TextEncoder();
+const validTimezones = new Set<string>(["UTC", "Etc/UTC"]);
+
 function validateTimezone(input: string): string {
   if (typeof input !== "string" || input.length === 0 || input.length > 128 || input.includes("\0")) {
     throw new TypeError("Cron timezone must be a valid IANA time zone.");
   }
+  if (validTimezones.has(input) || timezoneFormatters.has(input)) return input;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: input }).format(0);
+    if (validTimezones.size < 512) validTimezones.add(input);
   } catch {
     throw new TypeError(`Unknown IANA time zone: ${input}`);
   }
@@ -3757,7 +3762,7 @@ function boundedJson(value: unknown, maximum: number, label: string): string {
     throw new TypeError(`${label} must be JSON serializable.`);
   }
   if (json === undefined) throw new TypeError(`${label} must be JSON serializable.`);
-  if (new TextEncoder().encode(json).byteLength > maximum) {
+  if (JOBS_UTF8_ENCODER.encode(json).byteLength > maximum) {
     throw new TypeError(`${label} exceeds ${maximum} bytes.`);
   }
   return json;

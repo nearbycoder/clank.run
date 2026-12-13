@@ -144,11 +144,14 @@ function tableCells(line: string): string[] {
   }
   if (!cells.length) return [];
   cells.push(source.slice(start));
-  if (source.startsWith("|")) cells.shift();
-  if (start === source.length) cells.pop();
-  // Table pipe escapes apply to code spans too; preserve all other backslashes.
-  return cells.map((cell) => cell.trim().replace(/(\\+)\|/gu, (match, slashes: string) =>
-    slashes.length % 2 ? `${slashes.slice(1)}|` : match));
+  const startCell = source.startsWith("|") ? 1 : 0;
+  const endCell = start === source.length ? cells.length - 1 : cells.length;
+  const out: string[] = [];
+  for (let i = startCell; i < endCell; i++) {
+    out.push(cells[i]!.trim().replace(/(\\+)\|/gu, (match, slashes: string) =>
+      slashes.length % 2 ? `${slashes.slice(1)}|` : match));
+  }
+  return out;
 }
 
 function isTableDivider(line: string, columns: number): boolean {

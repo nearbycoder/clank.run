@@ -526,7 +526,7 @@ function consumeSourceBootstrap(slot:symbol,descriptor=Reflect.getOwnPropertyDes
   if(!descriptor||sourceBootstrapConsumed)throw new Error("Source bootstrap is absent or consumed.");
   sourceBootstrapConsumed=true;
   if(!Reflect.deleteProperty(globalThis,slot)||Reflect.getOwnPropertyDescriptor(globalThis,slot))throw new Error("Source bootstrap could not be consumed.");
-  if(!Object.hasOwn(descriptor,"value")||descriptor.writable!==false||descriptor.enumerable!==false||descriptor.configurable!==true||typeof descriptor.value!=="string"||descriptor.value.length>16384||new TextEncoder().encode(descriptor.value).length>16384)throw new Error("Source bootstrap must be bounded own data.");
+  if(!Object.hasOwn(descriptor,"value")||descriptor.writable!==false||descriptor.enumerable!==false||descriptor.configurable!==true||typeof descriptor.value!=="string"||descriptor.value.length>16384||backendUtf8Encoder.encode(descriptor.value).length>16384)throw new Error("Source bootstrap must be bounded own data.");
   return descriptor.value;
 }
 
@@ -1165,7 +1165,7 @@ export function createSQLiteDatabase<Schema extends DatabaseSchema<any>>(
     const output = Object.freeze({ protocol: "clank-aggregate/1" as const,
       groups: Object.freeze([...groups.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
         .map(([, row]) => Object.freeze({ group: row.group, values: Object.freeze(row.values) }))) });
-    if (new TextEncoder().encode(JSON.stringify(output)).byteLength > plan.limits.maxOutputBytes) throw new RangeError("Aggregate output byte capacity exceeded.");
+    if (backendUtf8Encoder.encode(JSON.stringify(output)).byteLength > plan.limits.maxOutputBytes) throw new RangeError("Aggregate output byte capacity exceeded.");
     return output;
   };
 
@@ -3338,7 +3338,7 @@ export async function openBackend<
         if (request.method === "GET" && operation === "live") {
           const url = parsedUrl ??= new URL(rawUrl);
           const encoded = url.searchParams.get("args") ?? "{}";
-          if (new TextEncoder().encode(encoded).byteLength > maxLiveArgumentBytes) {
+          if (backendUtf8Encoder.encode(encoded).byteLength > maxLiveArgumentBytes) {
             return problem(414, "ARGUMENTS_TOO_LARGE", "Live query arguments are too large.");
           }
           if (liveConnections >= maxLiveConnections) {
@@ -3664,7 +3664,7 @@ function liveResponse(
   onClose: () => void,
   encodeResume?: (value: unknown, version: number) => { id: string; payload: unknown },
 ): { response: Response; close: Cleanup; closed(): boolean } {
-  const encoder = new TextEncoder();
+  const encoder = backendUtf8Encoder;
   let dispose: Cleanup = () => {};
   let disposeSession: Cleanup = () => {};
   let disposeUser: Cleanup = () => {};

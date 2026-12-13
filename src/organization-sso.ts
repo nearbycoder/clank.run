@@ -201,6 +201,9 @@ export function openOrganizationSso(database: SQLiteDatabase<any>, auth: AuthRun
     },
     notify(userId) { auth.notifyUserChange(userId as AuthUserId); },
   });
+  const startRoute = new RegExp(`^${prefix}/start/([A-Za-z0-9_-]{1,128})$`, "u");
+  const offboardRoute = new RegExp(`^${prefix}/offboard/([A-Za-z0-9_-]{1,128})$`, "u");
+  const linkRoute = new RegExp(`^${prefix}/link/([A-Za-z0-9_-]{1,128})$`, "u");
   return {
     provisioningAssignment(userId, organizationId) { return scim.assignment(userId, organizationId); },
     handles(request) { const path = new URL(request.url).pathname; return path === prefix || path.startsWith(`${prefix}/`) || scim.handles(path); },
@@ -209,9 +212,9 @@ export function openOrganizationSso(database: SQLiteDatabase<any>, auth: AuthRun
       try {
         const url = new URL(request.url);
         if (url.origin !== applicationOrigin) throw new AuthError("SSO_ORIGIN", "Invalid SSO application origin.", 400);
-        const start = new RegExp(`^${prefix}/start/([A-Za-z0-9_-]{1,128})$`, "u").exec(url.pathname);
-        const offboard = new RegExp(`^${prefix}/offboard/([A-Za-z0-9_-]{1,128})$`, "u").exec(url.pathname);
-        const link = new RegExp(`^${prefix}/link/([A-Za-z0-9_-]{1,128})$`, "u").exec(url.pathname);
+        const start = startRoute.exec(url.pathname);
+        const offboard = offboardRoute.exec(url.pathname);
+        const link = linkRoute.exec(url.pathname);
         if (url.pathname===`${prefix}/identities` && request.method==="GET") {
           const context=await currentBrowser(request);
           return Response.json({ok:true,enabled:policyCurrent(),policyRevision:linking?.policyRevision??null,
@@ -933,12 +936,28 @@ function endpoint(value: string, loopback = false): URL {
   if (url.username || url.password || url.hash || (url.protocol !== "https:" && !(loopback && url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname)))) throw new TypeError("SSO endpoints require HTTPS; insecure numeric loopback is development-only.");
   return url;
 }
+const SSO_UTF8_ENCODER = new TextEncoder();
+const SSO_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+let ssoCryptoPromise: Promise<any> | undefined;
+let ssoNetModulesPromise: Promise<[any, any]> | undefined;
+function loadSsoCrypto(): Promise<any> {
+  if (!ssoCryptoPromise) { const m = "node:crypto"; ssoCryptoPromise = import(m); }
+  return ssoCryptoPromise;
+}
+function loadSsoNetModules(): Promise<[any, any]> {
+  if (!ssoNetModulesPromise) {
+    const dnsModule = "node:dns/promises", netModule = "node:net";
+    ssoNetModulesPromise = Promise.all([import(dnsModule), import(netModule)]);
+  }
+  return ssoNetModulesPromise;
+}
+
 function random(): string { return bytes64(crypto.getRandomValues(new Uint8Array(32))); }
 function bytes64(bytes: Uint8Array): string { return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, ""); }
-async function hash(value: string): Promise<string> { return bytes64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))); }
-async function equal(left: string, right: string): Promise<boolean> { const moduleName = "node:crypto"; const { timingSafeEqual } = await import(moduleName); return timingSafeEqual(new TextEncoder().encode(await hash(left)), new TextEncoder().encode(await hash(right))); }
+async function hash(value: string): Promise<string> { return bytes64(new Uint8Array(await crypto.subtle.digest("SHA-256", SSO_UTF8_ENCODER.encode(value)))); }
+async function equal(left: string, right: string): Promise<boolean> { const { timingSafeEqual } = await loadSsoCrypto(); return timingSafeEqual(SSO_UTF8_ENCODER.encode(await hash(left)), SSO_UTF8_ENCODER.encode(await hash(right))); }
 function decode(value: string): Uint8Array<ArrayBuffer> { if (!/^[A-Za-z0-9_-]+$/u.test(value)) throw new Error("Invalid JWT encoding."); return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=")), c => c.charCodeAt(0)); }
-function jsonPart(value: string): Record<string, any> { const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decode(value))); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid JWT claims."); return parsed; }
+function jsonPart(value: string): Record<string, any> { const parsed = JSON.parse(SSO_STRICT_UTF8.decode(decode(value))); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid JWT claims."); return parsed; }
 async function verifyIdToken(input: unknown, keys: any, issuer: string, audience: string, nonce: string): Promise<Record<string, unknown>> {
   if (typeof input !== "string" || input.length > 65536) throw new Error("Missing ID token.");
   const parts = input.split("."); if (parts.length !== 3) throw new Error("Invalid ID token.");
@@ -950,7 +969,7 @@ async function verifyIdToken(input: unknown, keys: any, issuer: string, audience
   if (header.alg === "RS256" ? jwk.kty !== "RSA" || decode(jwk.n).byteLength < 256 : jwk.kty !== "EC" || jwk.crv !== "P-256") throw new Error("Invalid ID token key type.");
   const algorithm = header.alg === "RS256" ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } : { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
   const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
-  if (!await crypto.subtle.verify(algorithm, key, decode(parts[2]!), new TextEncoder().encode(`${parts[0]}.${parts[1]}`))) throw new Error("Invalid ID token signature.");
+  if (!await crypto.subtle.verify(algorithm, key, decode(parts[2]!), SSO_UTF8_ENCODER.encode(`${parts[0]}.${parts[1]}`))) throw new Error("Invalid ID token signature.");
   const now = Math.floor(Date.now() / 1000), audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
   if (claims.iss !== issuer || !Array.isArray(audiences) || audiences.length > 10 || !audiences.includes(audience) || audiences.some((value: unknown) => typeof value !== "string") || (audiences.length > 1 && claims.azp !== audience) || (claims.azp !== undefined && claims.azp !== audience)
     || claims.nonce !== nonce || typeof claims.sub !== "string" || !claims.sub || claims.sub.length > 255
@@ -961,10 +980,10 @@ async function verifyIdToken(input: unknown, keys: any, issuer: string, audience
 
 /** Resolve once, reject non-public addresses, and pin the actual connection to that result. */
 async function networkJson(url: URL, body?: string, loopback = false): Promise<any> {
-  const dnsModule = "node:dns/promises", netModule = "node:net";
-  const { lookup } = await import(dnsModule);
-  const { isIP } = await import(netModule);
-  const entries = isIP(url.hostname.replace(/^\[|\]$/g, "")) ? [{ address: url.hostname.replace(/^\[|\]$/g, ""), family: isIP(url.hostname.replace(/^\[|\]$/g, "")) }]  : await new Promise<{ address: string; family: number }[]>((resolve, reject) => {
+  const [{ lookup }, { isIP }] = await loadSsoNetModules();
+  const bareHost = url.hostname.replace(/^\[|\]$/g, "");
+  const ipFamily = isIP(bareHost);
+  const entries = ipFamily ? [{ address: bareHost, family: ipFamily }] : await new Promise<{ address: string; family: number }[]>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("OIDC DNS resolution timed out.")), 5000);
     lookup(url.hostname, { all: true }).then(resolve, reject).finally(() => clearTimeout(timer));
   });
@@ -977,13 +996,13 @@ async function networkJson(url: URL, body?: string, loopback = false): Promise<a
   const transport = await import(url.protocol === "https:" ? "node:https" : "node:http");
   return new Promise((resolve, reject) => {
     const selected = entries[0]!;
-    const req = transport.request(url, { method: body === undefined ? "GET" : "POST", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded", "content-length": String(new TextEncoder().encode(body).byteLength) }) },
+    const req = transport.request(url, { method: body === undefined ? "GET" : "POST", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded", "content-length": String(SSO_UTF8_ENCODER.encode(body).byteLength) }) },
       lookup: (_hostname: string, config: any, callback: any) => config?.all ? callback(null, [selected]) : callback(null, selected.address, selected.family) }, (response: { statusCode?: number; resume(): void; on(event: string, callback: (...args: any[]) => void): void }) => {
       const chunks: Uint8Array[] = []; let size = 0;
       if (response.statusCode !== 200) { response.resume(); reject(new Error("OIDC endpoint rejected the request.")); return; }
       response.on("data", (chunk: Uint8Array) => { size += chunk.byteLength; if (size > 1048576) { req.destroy(new Error("OIDC response too large.")); return; } chunks.push(chunk); });
       response.on("error", reject);
-      response.on("end", () => { try { const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } resolve(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))); } catch (error) { reject(error); } });
+      response.on("end", () => { try { const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } resolve(JSON.parse(SSO_STRICT_UTF8.decode(bytes))); } catch (error) { reject(error); } });
     });
     const timer = setTimeout(() => req.destroy(new Error("OIDC request timed out.")), 5000); req.on("close", () => clearTimeout(timer)); req.on("error", reject); req.end(body);
   });

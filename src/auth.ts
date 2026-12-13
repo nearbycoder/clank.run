@@ -1864,12 +1864,24 @@ function normalizeEmail(input: unknown): string {
   return value;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+let nodeCryptoPromise: Promise<any> | undefined;
+function loadNodeCrypto(): Promise<any> {
+  if (!nodeCryptoPromise) {
+    const cryptoName = "node:crypto";
+    nodeCryptoPromise = import(cryptoName);
+  }
+  return nodeCryptoPromise;
+}
+
 function validatePassword(input: unknown, options: AuthDefinition["password"]): string {
   if (typeof input !== "string") throw new AuthError("INVALID_INPUT", "A password is required.", 422);
   if ([...input].length < options.minLength) {
     throw new AuthError("WEAK_PASSWORD", `Password must contain at least ${options.minLength} characters.`, 422);
   }
-  if (new TextEncoder().encode(input).byteLength > options.maxBytes) {
+  if (UTF8_ENCODER.encode(input).byteLength > options.maxBytes) {
     throw new AuthError("PASSWORD_TOO_LONG", `Password must not exceed ${options.maxBytes} UTF-8 bytes.`, 422);
   }
   return input;
@@ -1945,8 +1957,7 @@ async function scryptPassword(
   salt: Uint8Array,
   options: AuthDefinition["password"],
 ): Promise<Uint8Array> {
-  const cryptoName = "node:crypto";
-  const crypto = await import(cryptoName) as unknown as {
+  const crypto = await loadNodeCrypto() as {
     createHmac(name: string, key: string): { update(value: Uint8Array): { digest(): Uint8Array } };
     scrypt(
       password: Uint8Array,
@@ -1956,7 +1967,7 @@ async function scryptPassword(
       callback: (error: Error | null, value: Uint8Array) => void,
     ): void;
   };
-  let input: Uint8Array = new TextEncoder().encode(password);
+  let input: Uint8Array = UTF8_ENCODER.encode(password);
   if (options.pepper) input = crypto.createHmac("sha256", options.pepper).update(input).digest();
   return new Promise<Uint8Array>((resolve, reject) => {
     crypto.scrypt(input, salt, 64, {
@@ -1969,8 +1980,7 @@ async function scryptPassword(
 }
 
 async function digest(value: string): Promise<string> {
-  const cryptoName = "node:crypto";
-  const crypto = await import(cryptoName) as unknown as {
+  const crypto = await loadNodeCrypto() as {
     createHash(name: string): { update(value: string, encoding: string): { digest(encoding: string): string } };
   };
   return crypto.createHash("sha256").update(value, "utf8").digest("base64url");
@@ -1981,36 +1991,33 @@ async function randomToken(bytes: number): Promise<string> {
 }
 
 async function randomInteger(min: number, max: number): Promise<number> {
-  const cryptoName = "node:crypto";
-  const crypto = await import(cryptoName) as unknown as { randomInt(minimum: number, maximum: number): number };
+  const crypto = await loadNodeCrypto() as { randomInt(minimum: number, maximum: number): number };
   return crypto.randomInt(min, max);
 }
 
 async function randomBytes(bytes: number): Promise<Uint8Array> {
-  const cryptoName = "node:crypto";
-  const crypto = await import(cryptoName) as unknown as { randomBytes(size: number): Uint8Array };
+  const crypto = await loadNodeCrypto() as { randomBytes(size: number): Uint8Array };
   return crypto.randomBytes(bytes);
 }
 
 async function timingSafeStringEqual(left: string, right: string): Promise<boolean> {
-  return timingSafeEqual(new TextEncoder().encode(left), new TextEncoder().encode(right));
+  return timingSafeEqual(UTF8_ENCODER.encode(left), UTF8_ENCODER.encode(right));
 }
 
 async function timingSafeEqual(left: Uint8Array, right: Uint8Array): Promise<boolean> {
   if (left.byteLength !== right.byteLength) return false;
-  const cryptoName = "node:crypto";
-  const crypto = await import(cryptoName) as unknown as { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean };
+  const crypto = await loadNodeCrypto() as { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean };
   return crypto.timingSafeEqual(left, right);
 }
 
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 function fromBase64Url(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid base64url.");
+  if (!BASE64URL_RE.test(value)) throw new Error("Invalid base64url.");
   const base64 = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
   const binary = atob(base64);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
@@ -2018,6 +2025,7 @@ function fromBase64Url(value: string): Uint8Array {
 
 function createWorkQueue(concurrency: number, maxQueue: number) {
   let active = 0;
+  let head = 0;
   const queued: Array<() => void> = [];
   const acquire = () => new Promise<void>((resolve, reject) => {
     if (active < concurrency) {
@@ -2025,7 +2033,7 @@ function createWorkQueue(concurrency: number, maxQueue: number) {
       resolve();
       return;
     }
-    if (queued.length >= maxQueue) {
+    if (queued.length - head >= maxQueue) {
       reject(new AuthError("AUTH_BUSY", "Authentication is temporarily busy. Try again shortly.", 503));
       return;
     }
@@ -2036,7 +2044,12 @@ function createWorkQueue(concurrency: number, maxQueue: number) {
   });
   const release = () => {
     active--;
-    queued.shift()?.();
+    if (head < queued.length) {
+      const next = queued[head++]!;
+      if (head >= queued.length) { queued.length = 0; head = 0; }
+      else if (head > 64 && head * 2 >= queued.length) { queued.splice(0, head); head = 0; }
+      next();
+    }
   };
   return async <Value>(task: () => Promise<Value>): Promise<Value> => {
     await acquire();
@@ -2288,7 +2301,7 @@ async function readAuthFormRequest(request: Request, maxBytes: number): Promise<
   const bytes = await readRequestBytes(request, maxBytes);
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = STRICT_UTF8_DECODER.decode(bytes);
   } catch {
     throw new RequestInputError(400, "INVALID_ENCODING", "Request body must be valid UTF-8.");
   }

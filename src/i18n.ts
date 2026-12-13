@@ -29,6 +29,56 @@ export interface I18n<C extends MessageCatalog> {
   revision(): Promise<string>;
 }
 
+const I18N_UTF8_ENCODER = new TextEncoder();
+const I18N_PLURAL_CACHE = new Map<string, Intl.PluralRules>();
+const I18N_NUMBER_CACHE = new Map<string, Intl.NumberFormat>();
+const I18N_DATE_CACHE = new Map<string, Intl.DateTimeFormat>();
+const I18N_RELATIVE_CACHE = new Map<string, Intl.RelativeTimeFormat>();
+const PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_]*)\}/gu;
+
+function intlCacheKey(locale: string, format?: object): string {
+  return format ? `${locale}|${JSON.stringify(format)}` : locale;
+}
+function cachedPluralRules(locale: string): Intl.PluralRules {
+  let rules = I18N_PLURAL_CACHE.get(locale);
+  if (!rules) {
+    if (I18N_PLURAL_CACHE.size >= 128) I18N_PLURAL_CACHE.clear();
+    rules = new Intl.PluralRules(locale);
+    I18N_PLURAL_CACHE.set(locale, rules);
+  }
+  return rules;
+}
+function cachedNumberFormat(locale: string, format?: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const key = intlCacheKey(locale, format);
+  let formatter = I18N_NUMBER_CACHE.get(key);
+  if (!formatter) {
+    if (I18N_NUMBER_CACHE.size >= 256) I18N_NUMBER_CACHE.clear();
+    formatter = new Intl.NumberFormat(locale, format);
+    I18N_NUMBER_CACHE.set(key, formatter);
+  }
+  return formatter;
+}
+function cachedDateFormat(locale: string, format: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = intlCacheKey(locale, format);
+  let formatter = I18N_DATE_CACHE.get(key);
+  if (!formatter) {
+    if (I18N_DATE_CACHE.size >= 256) I18N_DATE_CACHE.clear();
+    formatter = new Intl.DateTimeFormat(locale, format);
+    I18N_DATE_CACHE.set(key, formatter);
+  }
+  return formatter;
+}
+function cachedRelativeFormat(locale: string, format?: Intl.RelativeTimeFormatOptions): Intl.RelativeTimeFormat {
+  const key = intlCacheKey(locale, format);
+  let formatter = I18N_RELATIVE_CACHE.get(key);
+  if (!formatter) {
+    if (I18N_RELATIVE_CACHE.size >= 256) I18N_RELATIVE_CACHE.clear();
+    formatter = new Intl.RelativeTimeFormat(locale, format);
+    I18N_RELATIVE_CACHE.set(key, formatter);
+  }
+  return formatter;
+}
+
 const PARAMETER = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
 const CATEGORIES = new Set(["zero", "one", "two", "few", "many", "other"]);
 function plain(value: unknown): value is Record<string, unknown> {
@@ -81,7 +131,7 @@ export async function messageCatalogRevision(catalog: MessageCatalog, locale: st
     const message = messages[key]!;
     return [key, typeof message === "string" ? message : { plural: message.plural, forms: Object.fromEntries(Object.entries(message.forms).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) }];
   });
-  const bytes = new TextEncoder().encode(JSON.stringify(["clank-message-catalog/1", canonical(locale), entries]));
+  const bytes = I18N_UTF8_ENCODER.encode(JSON.stringify(["clank-message-catalog/1", canonical(locale), entries]));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return `sha256:${[...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("")}`;
 }
@@ -113,9 +163,11 @@ export function createI18n<const C extends MessageCatalog>(options: I18nOptions<
     if (!catalogs.has(locale)) throw new RangeError("The requested locale has no catalog.");
     return locale;
   };
+  const paramCache = new Map<string, readonly string[]>();
+  for (const key of Object.keys(base)) paramCache.set(key, Object.freeze(parameters(base[key]!)));
   const current = signal(resolve(options.locale ?? fallback));
   const timeZone = options.timeZone ?? "UTC";
-  new Intl.DateTimeFormat(fallback, { timeZone });
+  cachedDateFormat(fallback, { timeZone });
   const finite = (value: number) => { if (typeof value !== "number" || !Number.isFinite(value)) throw new TypeError("A finite number is required."); return value; };
   return Object.freeze({
     get locale() { return current.value; },
@@ -125,23 +177,26 @@ export function createI18n<const C extends MessageCatalog>(options: I18nOptions<
       const locale = current.value, catalog = catalogs.get(locale)!;
       if (!Object.hasOwn(catalog, key)) throw new TypeError("Unknown message key.");
       if (!plain(values)) throw new TypeError("Message parameters must be an object.");
-      const message = catalog[key]!, names = parameters(message);
-      if (JSON.stringify(Object.keys(values).sort()) !== JSON.stringify(names)) throw new TypeError("Supply exactly the declared message parameters.");
-      for (const value of Object.values(values)) {
+      const message = catalog[key]!, names = paramCache.get(key)!;
+      const suppliedKeys = Object.keys(values);
+      if (suppliedKeys.length !== names.length) throw new TypeError("Supply exactly the declared message parameters.");
+      for (let i = 0; i < names.length; i++) {
+        if (!Object.hasOwn(values, names[i]!)) throw new TypeError("Supply exactly the declared message parameters.");
+        const value = values[names[i]!];
         if (!(typeof value === "string" && value.length <= 65536) && !(typeof value === "number" && Number.isFinite(value))) throw new TypeError("Message parameters must be bounded text or finite numbers.");
       }
       let source: string;
       if (typeof message === "string") source = message;
       else {
         const count = finite(values[message.plural] as number);
-        source = message.forms[new Intl.PluralRules(locale).select(count)] ?? message.forms.other;
+        source = message.forms[cachedPluralRules(locale).select(count)] ?? message.forms.other;
       }
-      return source.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/gu, (_match, name) => String(values[name]));
+      return names.length === 0 ? source : source.replace(PLACEHOLDER_RE, (_match, name) => String(values[name]));
     },
-    number(value: number, format?: Intl.NumberFormatOptions) { return new Intl.NumberFormat(current.value, format).format(finite(value)); },
-    date(value: Date | number, format?: Intl.DateTimeFormatOptions) { return new Intl.DateTimeFormat(current.value, { ...format, timeZone: format?.timeZone ?? timeZone }).format(finite(value instanceof Date ? value.getTime() : value)); },
-    relative(value: number, unit: Intl.RelativeTimeFormatUnit, format?: Intl.RelativeTimeFormatOptions) { return new Intl.RelativeTimeFormat(current.value, format).format(finite(value), unit); },
-    manifest() { return Object.freeze(Object.entries(catalogs.get(current.value)!).map(([key, message]) => Object.freeze({ key, parameters: Object.freeze(parameters(message)), message }))); },
+    number(value: number, format?: Intl.NumberFormatOptions) { return cachedNumberFormat(current.value, format).format(finite(value)); },
+    date(value: Date | number, format?: Intl.DateTimeFormatOptions) { return cachedDateFormat(current.value, { ...format, timeZone: format?.timeZone ?? timeZone }).format(finite(value instanceof Date ? value.getTime() : value)); },
+    relative(value: number, unit: Intl.RelativeTimeFormatUnit, format?: Intl.RelativeTimeFormatOptions) { return cachedRelativeFormat(current.value, format).format(finite(value), unit); },
+    manifest() { return Object.freeze(Object.entries(catalogs.get(current.value)!).map(([key, message]) => Object.freeze({ key, parameters: paramCache.get(key)!, message }))); },
     revision() { const locale = current.value; return messageCatalogRevision(catalogs.get(locale)!, locale); },
   }) as I18n<C>;
 }

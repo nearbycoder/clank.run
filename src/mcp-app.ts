@@ -487,6 +487,9 @@ function htmlText(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+const CLOSING_SCRIPT_RE = /<\/script/giu;
+const CLOSING_STYLE_RE = /<\/style/giu;
+
 function safeInlineElement(value: string, element: "script" | "style"): string {
-  return value.replace(new RegExp(`</${element}`, "giu"), `<\\/${element}`);
+  return value.replace(element === "script" ? CLOSING_SCRIPT_RE : CLOSING_STYLE_RE, `<\\/${element}`);
 }

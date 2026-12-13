@@ -4,6 +4,8 @@ export interface CsvImportOptions { columns: readonly CsvColumn[]; delimiter?: "
 export interface CsvIssue { row: number; column: string; code: "required" | "type" | "duplicate"; }
 export interface CsvImportPlan { readonly id: string; readonly ok: boolean; readonly sourceRows: number; readonly skipped: number; readonly records: readonly Readonly<Record<string, CsvValue>>[]; readonly issues: readonly CsvIssue[]; }
 export interface ParsedCsv { headers: readonly string[]; rows: readonly (readonly string[])[]; }
+const CSV_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const CSV_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const encoder = new TextEncoder();
 const plans = new WeakMap<object, "ready" | "running" | "done">();
 
@@ -28,10 +30,15 @@ export function parseCsv(text: string, options: { delimiter?: "," | ";" | "\t"; 
   if (quoted) throw new SyntaxError("CSV has an unclosed quoted field.");
   if (started || closedQuote || cell || row.length) finishRow();
   if (!records.length) throw new TypeError("CSV needs a header row.");
-  const headers = records.shift()!.map(header => header.trim());
+  const headers = records[0]!.map(header => header.trim());
   if (headers.some(header => !header || header.length > 200) || new Set(headers).size !== headers.length) throw new TypeError("CSV headers must be unique, nonempty, and at most 200 characters.");
-  if (records.some(record => record.length !== headers.length)) throw new SyntaxError("Every CSV record must have the same number of fields as the header.");
-  return { headers: Object.freeze(headers), rows: Object.freeze(records.map(record => Object.freeze(record))) };
+  const dataRows = new Array<readonly string[]>(records.length - 1);
+  for (let i = 1; i < records.length; i++) {
+    const rec = records[i]!;
+    if (rec.length !== headers.length) throw new SyntaxError("Every CSV record must have the same number of fields as the header.");
+    dataRows[i - 1] = Object.freeze(rec);
+  }
+  return { headers: Object.freeze(headers), rows: Object.freeze(dataRows) };
 }
 
 /** Prepare every row before any write, preserving row/column error locations without echoing values. */
@@ -45,19 +52,23 @@ export function planCsvImport(text: string, options: CsvImportOptions): CsvImpor
   const existing = options.existing ?? []; if (!Array.isArray(existing) || existing.length > 100000) throw new RangeError("Existing-key evidence exceeds its limit.");
   const key = (record: Readonly<Record<string, CsvValue>>) => JSON.stringify(unique.map(field => Object.hasOwn(record, field) ? record[field] : null));
   const seen = new Set(unique.length ? existing.map(key) : []), issues: CsvIssue[] = [], records: Readonly<Record<string, CsvValue>>[] = []; let skipped = 0;
+  const columnIndices = columns.map(column => parsed.headers.indexOf(column.source));
+  const uniqueLabel = unique.join(",");
   for (let i = 0; i < parsed.rows.length; i++) {
+    const row = parsed.rows[i]!;
     const record: Record<string, CsvValue> = {}, before = issues.length;
-    for (const column of columns) {
-      const raw = parsed.rows[i]![parsed.headers.indexOf(column.source)]!.trim(); let value: CsvValue = raw, invalid = false;
+    for (let c = 0; c < columns.length; c++) {
+      const column = columns[c]!;
+      const raw = row[columnIndices[c]!]!.trim(); let value: CsvValue = raw, invalid = false;
       if (!raw) { value = null; if (column.required) issues.push({ row: i + 2, column: column.target, code: "required" }); }
-      else if (column.type === "number" || column.type === "integer") { value = Number(raw); invalid = !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) || !Number.isFinite(value) || (column.type === "integer" && !Number.isSafeInteger(value)); }
-      else if (column.type === "boolean") { invalid = !["true", "false", "1", "0"].includes(raw.toLowerCase()); value = ["true", "1"].includes(raw.toLowerCase()); }
-      else if (column.type === "date") { const date = new Date(raw); invalid = !/^\d{4}-\d{2}-\d{2}$/.test(raw) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== raw; }
+      else if (column.type === "number" || column.type === "integer") { value = Number(raw); invalid = !CSV_NUMBER_RE.test(raw) || !Number.isFinite(value) || (column.type === "integer" && !Number.isSafeInteger(value)); }
+      else if (column.type === "boolean") { const lower = raw.toLowerCase(); invalid = lower !== "true" && lower !== "false" && lower !== "1" && lower !== "0"; value = lower === "true" || lower === "1"; }
+      else if (column.type === "date") { const date = new Date(raw); invalid = !CSV_DATE_RE.test(raw) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== raw; }
       if (invalid) issues.push({ row: i + 2, column: column.target, code: "type" }); record[column.target] = value;
     }
     if (issues.length === before) {
       const identity = key(record);
-      if (unique.length && seen.has(identity)) { if (options.duplicates === "skip") skipped++; else issues.push({ row: i + 2, column: unique.join(","), code: "duplicate" }); }
+      if (unique.length && seen.has(identity)) { if (options.duplicates === "skip") skipped++; else issues.push({ row: i + 2, column: uniqueLabel, code: "duplicate" }); }
       else { if (unique.length) seen.add(identity); records.push(Object.freeze(record)); }
     }
     if (issues.length > 1000) throw new RangeError("More than 1,000 validation issues; fix the file before continuing.");

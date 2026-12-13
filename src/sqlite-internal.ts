@@ -204,6 +204,8 @@ export function parseSearchBinding(value: string): SQLiteSearchBinding {
   }
   return binding;
 }
+const SQLITE_INTERNAL_UTF8 = new TextEncoder();
+
 export function sourceSearchTable(binding: SQLiteSearchBinding): string { return `"clank_${binding.table}"`; }
 export function searchSourceRecord(binding: SQLiteSearchBinding, row: Record<string, unknown>): {
   id: string; scope: string; title: string; body: string; version: number; bytes: number;
@@ -214,7 +216,7 @@ export function searchSourceRecord(binding: SQLiteSearchBinding, row: Record<str
   const id = row._id, version = row._version;
   if (typeof id !== "string" || !id || id.length > 200 || typeof scope !== "string" || !scope || scope.length > 200
     || typeof title !== "string" || typeof body !== "string" || !Number.isSafeInteger(version) || Number(version) < 1) throw new TypeError("Source-search record has invalid fields.");
-  const titleBytes = new TextEncoder().encode(title).length, bodyBytes = new TextEncoder().encode(body).length;
+  const titleBytes = SQLITE_INTERNAL_UTF8.encode(title).length, bodyBytes = SQLITE_INTERNAL_UTF8.encode(body).length;
   if (titleBytes > 1000 || bodyBytes > 1024 * 1024) throw new RangeError("Source-search title/body exceed 1 KiB/1 MiB.");
   return { id, scope, title, body, version: Number(version), bytes: titleBytes + bodyBytes };
 }

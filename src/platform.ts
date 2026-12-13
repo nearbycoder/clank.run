@@ -1765,7 +1765,10 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     if (!current || current.user?.id !== principal.userId) throw new PlatformError(403, "FRESH_AUTH_REQUIRED", "A browser passkey or MFA verification is required for this operation.");
     storage.auth.requireFreshAuthentication(current, freshAuthenticationAge);
   };
-  const provisioningOrganizations = new Set((options.organizationSso?.providers ?? []).filter(provider => provider.provisioning).map(provider => provider.organizationId));
+  const provisioningOrganizations = new Set<string>();
+  for (const provider of options.organizationSso?.providers ?? []) {
+    if (provider.provisioning) provisioningOrganizations.add(provider.organizationId);
+  }
   const organizationSso = options.organizationSso ? openOrganizationSso(storage.database, storage.auth, {
     ...options.organizationSso,
     onProvision(userId, organizationId) {
@@ -4097,8 +4100,9 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
       let body: Uint8Array | undefined;
       if (action !== "binding") {
         const json = JSON.stringify(input);
-        if (new TextEncoder().encode(json).byteLength > 4096) throw new Error("Provider canary identity exceeds its bound.");
-        body = capsule ?? new TextEncoder().encode(json);
+        const encodedJson = PLATFORM_UTF8_ENCODER.encode(json);
+        if (encodedJson.byteLength > 4096) throw new Error("Provider canary identity exceeds its bound.");
+        body = capsule ?? encodedJson;
         headers.set("content-type", capsule ? "application/vnd.clank.runtime" : "application/json");
         headers.set("content-length", String(body.byteLength));
         if (capsule) headers.set("x-clank-canary-input", json);
@@ -4125,7 +4129,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
       }
       if (offset !== bytes.byteLength) throw new Error("Provider canary response is truncated.");
       const field = action === "binding" ? "binding" : action === "retire" ? "retirement" : "state";
-      const result = canaryObject(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), ["protocol", field]);
+      const result = canaryObject(JSON.parse(PLATFORM_STRICT_UTF8.decode(bytes)), ["protocol", field]);
       current();
       if (result.protocol !== DEPLOYMENT_PROVIDER_CANARY_CONTROL_PROTOCOL) throw new Error("Provider canary response protocol is unsupported.");
       return result[field];
@@ -4402,7 +4406,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
     const placement = requireProviderPlacement();
     const encodedBody = requestOptions.body === undefined
       ? undefined
-      : new TextEncoder().encode(requestOptions.body);
+      : PLATFORM_UTF8_ENCODER.encode(requestOptions.body);
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
@@ -4465,7 +4469,7 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
       }
       const bytes = await readBoundedResponseBytes(response, expectedBytes, requestOptions.maximumBytes);
       const result = requestOptions.parse(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+        JSON.parse(PLATFORM_STRICT_UTF8.decode(bytes)),
         runtime,
       );
       const currentProject = projectById(storage.internal, project.id);
@@ -5875,8 +5879,8 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
       }else{const selected=selectShadowHistory(view,limit,cursor);value={ok:true,enabled:Boolean(shadowPolicy),epoch:view.epoch,policy:shadowPolicy??null,sessions:selected.views.map(shadowSessionPayload),
         nextBefore:selected.nextEpoch===null?null:shadowCursorToken({version:1,projectId,ceilingEpoch:selected.ceilingEpoch,beforeEpoch:selected.nextEpoch},shadowCursorSignature)};}
       const sessions="session" in value?[value.session]:value.sessions;
-      if(sessions.some(session=>new TextEncoder().encode(JSON.stringify(session)).byteLength>32768))throw new PlatformError(409,"SHADOW_STATE_INVALID","Shadow status exceeds its retained bound.");
-      const body=JSON.stringify(value);if(new TextEncoder().encode(body).byteLength>1048576)throw new PlatformError(409,"SHADOW_STATE_INVALID","Shadow status exceeds its response bound.");
+      if(sessions.some(session=>PLATFORM_UTF8_ENCODER.encode(JSON.stringify(session)).byteLength>32768))throw new PlatformError(409,"SHADOW_STATE_INVALID","Shadow status exceeds its retained bound.");
+      const body=JSON.stringify(value);if(PLATFORM_UTF8_ENCODER.encode(body).byteLength>1048576)throw new PlatformError(409,"SHADOW_STATE_INVALID","Shadow status exceeds its response bound.");
       authorized();return body;
     };
     const owned=shadowController.history(projectId);
@@ -7262,12 +7266,12 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
   const windowZone = (input: unknown) => {
     const zone = boundedString(input,"timeZone",1,100);
     if (!/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}$/.test(zone)) throw new PlatformError(422,"RELEASE_WINDOW_ZONE_INVALID","Choose a supported IANA timezone.");
-    try { new Intl.DateTimeFormat("en-US",{timeZone:zone}).format(0); }
+    try { releaseWindowFormatter(zone); }
     catch { throw new PlatformError(422,"RELEASE_WINDOW_ZONE_INVALID","Choose a supported IANA timezone."); }
     return zone;
   };
   const releaseWindowPayload = (row: ReleaseWindowRow): PlatformReleaseWindow => {
-    const zone = String(row.time_zone), format = new Intl.DateTimeFormat("en-US",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23",timeZoneName:"longOffset"});
+    const zone = String(row.time_zone), format = releaseWindowFormatter(zone);
     return {id:String(row.id),version:Number(row.version),channel:String(row.channel_name),channelVersion:Number(row.channel_version),
       source:{version:Number(row.channel_version),sourceEnvironment:String(row.source_name) as PlatformEnvironmentName,sourceProjectId:String(row.source_project_id),sourceReleaseId:String(row.source_release_id),digest:String(row.artifact_digest),createdAt:Number(row.source_created_at)},
       targetEnvironment:String(row.target_name) as PlatformEnvironmentName,targetProjectId:String(row.target_project_id),environmentVersion:Number(row.environment_version),expectedActiveReleaseId:row.expected_active_release_id===null?null:String(row.expected_active_release_id),dependencyVersion:Number(row.dependency_version),
@@ -8372,8 +8376,10 @@ async function openPlatformScoped(options: ClankPlatformOptions,leadership?:Supe
         const authority=statusAuthority(principal,statusAdmin?.[1]);authority.authorize();let preview:ReturnType<NonNullable<typeof statusPages>['preview']>|undefined;
         if(request.method==='POST'){
           if(request.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')throw new CustomerStatusError(415,'STATUS_FORM_REQUIRED','Use the native bounded status form.');
-          const fields=new URLSearchParams(new TextDecoder('utf-8',{fatal:true}).decode(await readRequestBytes(request,128*1024)));
-          if([...fields].reduce((n,[key,value])=>n+new TextEncoder().encode(key+value).byteLength,0)>32768)throw new CustomerStatusError(413,'STATUS_INPUT_BOUND','The decoded status form exceeds its bound.');
+          const fields=new URLSearchParams(PLATFORM_STRICT_UTF8.decode(await readRequestBytes(request,128*1024)));
+          let fieldBytes=0;
+          for(const [key,value] of fields)fieldBytes+=PLATFORM_UTF8_ENCODER.encode(key).byteLength+PLATFORM_UTF8_ENCODER.encode(value).byteLength;
+          if(fieldBytes>32768)throw new CustomerStatusError(413,'STATUS_INPUT_BOUND','The decoded status form exceeds its bound.');
           const action=fields.get('action');const names=action==='create'?['action','csrf','operationId','configuration']:action==='configure'?['action','csrf','operationId','configuration','expectedVersion']:action==='preview'?['action','csrf','expectedVersion','publication']:action==='publish'?['action','csrf','expectedVersion','previewId','previewDigest','operationId']:action==='unpublish'?['action','csrf','expectedVersion','operationId']:action==='domain.begin'?['action','csrf','expectedVersion','operationId','hostname']:action==='domain.verify'?['action','csrf','expectedVersion','operationId','domainId']:action==='preferences'?['action','csrf','expectedVersion','operationId','subscribed','component']:[];
           if(!names.length||[...fields.keys()].some(k=>!names.includes(k))||names.filter(k=>k!=='component').some(k=>fields.getAll(k).length!==1))throw new CustomerStatusError(422,'STATUS_INPUT_INVALID','Use exact native status form fields.');
           const headers=new Headers(request.headers);headers.set('x-clank-csrf',fields.get('csrf')!);await storage.auth.verifyCsrf(new Request(request.url,{method:'POST',headers}),auth);authority.authorize(true);
@@ -14526,7 +14532,7 @@ function uploadPublicationReceipt(row: Record<string,unknown>): UploadPublicatio
     if (raw !== null && raw !== undefined) throw new Error("Ordinary releases cannot carry upload publication receipts.");
     return null;
   }
-  if (typeof raw !== "string" || new TextEncoder().encode(raw).byteLength > 4096) throw new Error("Upload publication receipt is missing or exceeds its bound.");
+  if (typeof raw !== "string" || PLATFORM_UTF8_ENCODER.encode(raw).byteLength > 4096) throw new Error("Upload publication receipt is missing or exceeds its bound.");
   const input = JSON.parse(raw) as UploadPublicationReceipt;
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Upload publication receipt is invalid.");
   const receipt: UploadPublicationReceipt = {protocol:input.protocol,attemptId:input.attemptId,phase:input.phase,projectId:input.projectId,releaseId:input.releaseId,requestDigest:input.requestDigest,artifactSha256:input.artifactSha256,artifactBytes:input.artifactBytes,store:input.store,key:input.key};
@@ -16053,15 +16059,44 @@ async function linuxCgroupMemory(
   };
 }
 
+const PLATFORM_UTF8_ENCODER = new TextEncoder();
+const PLATFORM_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const releaseWindowFormatters = new Map<string, Intl.DateTimeFormat>();
+function releaseWindowFormatter(zone: string): Intl.DateTimeFormat {
+  let formatter = releaseWindowFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+      timeZoneName: "longOffset",
+    });
+    if (releaseWindowFormatters.size >= 256) releaseWindowFormatters.clear();
+    releaseWindowFormatters.set(zone, formatter);
+  }
+  return formatter;
+}
+const linuxKbRegexes = new Map<string, RegExp>();
+const linuxIntRegexes = new Map<string, RegExp>();
+
 function linuxKilobytes(input: string | null, key: string): number | null {
   if (!input) return null;
-  const match = new RegExp(`^${key}:\\s+(\\d+)\\s+kB$`, "mu").exec(input);
+  let re = linuxKbRegexes.get(key);
+  if (!re) { re = new RegExp(`^${key}:\\s+(\\d+)\\s+kB$`, "mu"); linuxKbRegexes.set(key, re); }
+  const match = re.exec(input);
   return match ? safeMemoryBytes(Number(match[1]) * 1024) : null;
 }
 
 function linuxInteger(input: string | null, key: string): number | null {
   if (!input) return null;
-  const match = new RegExp(`^${key}:\\s+(\\d+)$`, "mu").exec(input);
+  let re = linuxIntRegexes.get(key);
+  if (!re) { re = new RegExp(`^${key}:\\s+(\\d+)$`, "mu"); linuxIntRegexes.set(key, re); }
+  const match = re.exec(input);
   if (!match) return null;
   const value = Number(match[1]);
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -18205,7 +18240,7 @@ function providerDiagnostics(
     retainedLogBytes > 128 * 1024
     || logs.reduce(
       (bytes, entry) =>
-        bytes + new TextEncoder().encode(entry.message).byteLength,
+        bytes + PLATFORM_UTF8_ENCODER.encode(entry.message).byteLength,
       0,
     ) > retainedLogBytes
     || typeof value.logsTruncated !== "boolean"
@@ -18526,7 +18561,7 @@ async function spawnRelease(
       PROACT_DATABASE: containerDatabase,
     };
     const environmentEnvelope = base64Url(
-      new TextEncoder().encode(JSON.stringify(dockerEnvironment)),
+      PLATFORM_UTF8_ENCODER.encode(JSON.stringify(dockerEnvironment)),
     );
     const containerName = `clank-${release.projectId.slice(0, 12)}-${release.id.slice(0, 8)}-${launch.role}-${launch.instance}-${crypto.randomUUID().slice(0, 8)}`;
     const args = [
@@ -19059,7 +19094,7 @@ async function projectBackupManager(
     : undefined;
   const material = new Uint8Array(masterKey.byteLength + project.id.length);
   material.set(masterKey);
-  material.set(new TextEncoder().encode(project.id), masterKey.byteLength);
+  material.set(PLATFORM_UTF8_ENCODER.encode(project.id), masterKey.byteLength);
   const encryptionKey = new Uint8Array(await crypto.subtle.digest("SHA-256", material));
   assertCurrent?.();
   const openGuardedBackupManager = openBackupManager as (input: Parameters<typeof openBackupManager>[0], authority?: () => undefined) => ReturnType<typeof openBackupManager>;
@@ -20455,7 +20490,7 @@ function canaryRetirement(value: unknown, operation: Pick<PlatformProviderCanary
 }
 function platformCanaryRecord(row: Record<string, unknown> | undefined, projectId: string): PlatformProviderCanaryRecord | null {
   if (!row) return null;
-  if (row.project_id !== projectId || row.protocol !== 1 || typeof row.operation !== "string" || new TextEncoder().encode(row.operation).byteLength > 64 * 1024) throw new Error("Provider canary journal is invalid.");
+  if (row.project_id !== projectId || row.protocol !== 1 || typeof row.operation !== "string" || PLATFORM_UTF8_ENCODER.encode(row.operation).byteLength > 64 * 1024) throw new Error("Provider canary journal is invalid.");
   const epoch = canaryInteger(row.epoch);
   const raw = canaryObject(JSON.parse(row.operation), ["operationId", "releaseId", "artifactSha256", "capsuleSha256", "controllerEpoch", "retirementEpoch", "primary", "primaryReleaseId", "primaryFence", "nodeId", "origin", "credentialGeneration", "policy", "phase", "outcome", "reason", "retirement", "generation", "createdAt", "updatedAt"]);
   const operation = raw as unknown as PlatformProviderCanaryOperation;
@@ -20928,7 +20963,7 @@ function encryptProviderEnvironment(
   masterKey: Uint8Array,
 ): string {
   const serialized = JSON.stringify(environment);
-  if (new TextEncoder().encode(serialized).byteLength > 1_900_000) {
+  if (PLATFORM_UTF8_ENCODER.encode(serialized).byteLength > 1_900_000) {
     throw new PlatformError(
       413,
       "RUNTIME_ENVIRONMENT_TOO_LARGE",
@@ -21278,8 +21313,8 @@ async function timingSafeStringEqual(left: string, right: string): Promise<boole
   const nodeCrypto = await import(cryptoName) as unknown as {
     timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
   };
-  const leftDigest = new TextEncoder().encode(syncHash(left));
-  const rightDigest = new TextEncoder().encode(syncHash(right));
+  const leftDigest = PLATFORM_UTF8_ENCODER.encode(syncHash(left));
+  const rightDigest = PLATFORM_UTF8_ENCODER.encode(syncHash(right));
   return nodeCrypto.timingSafeEqual(leftDigest, rightDigest);
 }
 

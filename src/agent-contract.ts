@@ -287,7 +287,7 @@ export async function verifyAgentActionParity(
 }
 
 function inspectHtmlActions(html: string): AgentActionControl[] {
-  if (new TextEncoder().encode(html).byteLength > MAX_SURFACE_BYTES) {
+  if (AGENT_UTF8_ENCODER.encode(html).byteLength > MAX_SURFACE_BYTES) {
     throw new TypeError(`Agent action HTML may not exceed ${MAX_SURFACE_BYTES} bytes.`);
   }
   const controls: AgentActionControl[] = [];
@@ -415,8 +415,17 @@ function isControlArray(
   return Array.isArray(value);
 }
 
+const AGENT_UTF8_ENCODER = new TextEncoder();
+const AGENT_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const ATTR_REGEX_CACHE = new Map<string, RegExp>();
+
 function htmlAttribute(source: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "u").exec(source);
+  let re = ATTR_REGEX_CACHE.get(name);
+  if (!re) {
+    re = new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "u");
+    if (ATTR_REGEX_CACHE.size < 64) ATTR_REGEX_CACHE.set(name, re);
+  }
+  const match = re.exec(source);
   return match?.[1];
 }
 
@@ -445,7 +454,7 @@ async function boundedResponseText(response: Response, maximum: number): Promise
     output.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(output);
+  return AGENT_STRICT_UTF8.decode(output);
 }
 
 function positiveInteger(value: number, name: string): number {

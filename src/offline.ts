@@ -33,6 +33,7 @@ export interface OfflineQueue {
   dispose(): void;
 }
 
+const OFFLINE_UTF8 = new TextEncoder();
 const localLocks = new Map<string, Promise<unknown>>();
 const limit = 1024 * 1024;
 /** Durable, ordered mutations with explicit conflict handling and account-bound server receipts. */
@@ -44,7 +45,7 @@ export function createOfflineQueue(options: OfflineQueueOptions): OfflineQueue {
   const read = (): OfflineMutation[] => {
     const serialized = options.storage.getItem(key);
     if (serialized === null) return [];
-    if (new TextEncoder().encode(serialized).length > limit) throw new Error("Offline queue exceeds its storage limit.");
+    if (OFFLINE_UTF8.encode(serialized).length > limit) throw new Error("Offline queue exceeds its storage limit.");
     const rows = JSON.parse(serialized);
     if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => !row || typeof row.id !== "string" || !/^\d{13}\.[0-9a-f-]{36}$/i.test(row.id)
       || typeof row.path !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(row.path)
@@ -57,7 +58,7 @@ export function createOfflineQueue(options: OfflineQueueOptions): OfflineQueue {
   const snapshot = () => { authorize(); return Object.freeze(read().map(row => Object.freeze(row))); };
   const write = (rows: readonly OfflineMutation[]) => {
     const serialized = JSON.stringify(rows);
-    if (rows.length > 100 || new TextEncoder().encode(serialized).length > limit) throw new Error("Offline queue is full.");
+    if (rows.length > 100 || OFFLINE_UTF8.encode(serialized).length > limit) throw new Error("Offline queue is full.");
     options.storage.setItem(key, serialized);
     for (const listener of listeners) { try { listener(snapshot()); } catch { /* Views do not alter durable work. */ } }
   };

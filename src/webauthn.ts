@@ -49,7 +49,7 @@ export function passkeyRegistrationOptions(input: {
     challenge: input.challenge,
     rp: { id: input.rpId, name: input.rpName },
     user: {
-      id: base64Url(new TextEncoder().encode(input.userId)),
+      id: base64Url(WEBAUTHN_UTF8_ENCODER.encode(input.userId)),
       name: input.userName,
       displayName: input.userDisplayName,
     },
@@ -264,8 +264,8 @@ async function parseAuthenticatorData(
   requireAttestedData: boolean,
 ): Promise<ParsedAuthenticatorData> {
   if (bytes.byteLength < 37) throw new TypeError("Authenticator data is too short.");
-  const expectedRpId = await sha256Bytes(new TextEncoder().encode(rpId));
-  if (!timingSafeBytes(bytes.slice(0, 32), expectedRpId)) throw new TypeError("Passkey RP ID hash does not match.");
+  const expectedRpId = await sha256Bytes(WEBAUTHN_UTF8_ENCODER.encode(rpId));
+  if (!timingSafeBytes(bytes.subarray(0, 32), expectedRpId)) throw new TypeError("Passkey RP ID hash does not match.");
   const flags = bytes[32];
   if ((flags & 0x01) === 0) throw new TypeError("Passkey user presence is required.");
   const userVerified = (flags & 0x04) !== 0;
@@ -300,6 +300,9 @@ async function parseAuthenticatorData(
   };
 }
 
+const WEBAUTHN_UTF8_ENCODER = new TextEncoder();
+const WEBAUTHN_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 function parseClientData(
   bytes: Uint8Array,
   type: "webauthn.create" | "webauthn.get",
@@ -307,7 +310,7 @@ function parseClientData(
   origin: string,
 ): Record<string, unknown> {
   let parsed: unknown;
-  try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  try { parsed = JSON.parse(WEBAUTHN_STRICT_UTF8.decode(bytes)); }
   catch { throw new TypeError("Passkey client data is not valid UTF-8 JSON."); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("Passkey client data must be an object.");
   const value = parsed as Record<string, unknown>;
@@ -395,7 +398,7 @@ class CborDecoder {
     if (major === 0) return length;
     if (major === 1) return -1 - length;
     if (major === 2) return this.take(length);
-    if (major === 3) return new TextDecoder("utf-8", { fatal: true }).decode(this.take(length));
+    if (major === 3) return WEBAUTHN_STRICT_UTF8.decode(this.take(length));
     if (major === 4) {
       this.collectionLength(length, 1);
       return Array.from({ length }, () => this.value(depth + 1));

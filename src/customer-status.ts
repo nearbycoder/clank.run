@@ -1,5 +1,7 @@
 import type {AuthClient} from "./auth.ts";
 
+const STATUS_UTF8_ENCODER = new TextEncoder();
+
 export type CustomerStatusHealth = "operational" | "degraded" | "major-outage" | "maintenance" | "unknown";
 export type CustomerStatusUpdateState = "investigating" | "identified" | "monitoring" | "resolved";
 export interface CustomerStatusComponentInput {
@@ -118,7 +120,7 @@ export class CustomerStatusError extends Error {
 }
 const health = new Set<CustomerStatusHealth>(["operational", "degraded", "major-outage", "maintenance", "unknown"]);
 const updateStates = new Set<CustomerStatusUpdateState>(["investigating", "identified", "monitoring", "resolved"]);
-const bytes = (value: string) => new TextEncoder().encode(value).byteLength;
+const bytes = (value: string) => STATUS_UTF8_ENCODER.encode(value).byteLength;
 const plain = (value: unknown, keys: readonly string[]): Record<string, unknown> => {
   if (!value || typeof value!=="object" || Array.isArray(value) || Object.getPrototypeOf(value)!==Object.prototype
     || Object.keys(value).length!==keys.length || keys.some(key=>!Object.hasOwn(value,key))) throw new TypeError("Choose exact status-page fields.");

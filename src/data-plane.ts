@@ -1,6 +1,8 @@
 import type { Migration, MigrationPlan, MigrationRecord } from "./migrations.ts";
 import { readResponseBytes, ResponseBodyLimitError, exactRequest, requestHandoffActive, cancelRequestHandoff } from "./security.ts";
 
+const DATA_PLANE_UTF8 = new TextDecoder();
+
 export interface IngressRuntimeRoute {
   readonly protocol: "clank-runtime/1";
   readonly generation: number;
@@ -899,7 +901,7 @@ export function createHttpPostgresDriver(options: {
         throw error;
       }
       let payload: unknown;
-      try { payload = JSON.parse(new TextDecoder().decode(bytes)); }
+      try { payload = JSON.parse(DATA_PLANE_UTF8.decode(bytes)); }
       catch { throw new Error("Postgres service returned invalid JSON."); }
       return parseSqlResults(payload, normalized.length);
     } finally {
@@ -1020,7 +1022,7 @@ export function createHttpDatabaseProvisioner(options: {
       const bytes = await readResponseBytes(response, 1024 * 1024);
       let payload: Record<string, unknown> = {};
       try {
-        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        const parsed = JSON.parse(DATA_PLANE_UTF8.decode(bytes));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
       } catch { /* Preserve the status fallback for non-JSON upstream errors. */ }
       if (!response.ok) throw new Error(String(payload.error ?? `Provisioner returned ${response.status}.`));

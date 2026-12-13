@@ -597,14 +597,16 @@ export async function captureLogLines(stream: AsyncIterable<Uint8Array>, write: 
   let discarding = false;
   const accept = (text: string) => {
     buffered += text;
+    let start = 0;
     while (true) {
-      const newline = buffered.indexOf("\n");
+      const newline = buffered.indexOf("\n", start);
       if (newline === -1) break;
-      const line = buffered.slice(0, newline).replace(/\r$/, "");
-      if (!discarding) write(line.length > 16_384 ? "[TRUNCATED]" : line);
+      const end = newline > start && buffered.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
+      if (!discarding) write(end - start > 16_384 ? "[TRUNCATED]" : buffered.slice(start, end));
       discarding = false;
-      buffered = buffered.slice(newline + 1);
+      start = newline + 1;
     }
+    if (start > 0) buffered = start === buffered.length ? "" : buffered.slice(start);
     if (buffered.length > 16_384) {
       if (!discarding) write("[TRUNCATED]");
       discarding = true;
@@ -707,8 +709,8 @@ export function requestOriginAllowed(request: Request, options: RequestOriginOpt
   if (site === "cross-site") return false;
   const origin = request.headers.get("origin");
   if (!origin) return options.requireOrigin !== true;
-  const allowed = new Set([new URL(request.url).origin, ...(options.allowedOrigins ?? [])]);
-  return allowed.has(origin);
+  if (new URL(request.url).origin === origin) return true;
+  return options.allowedOrigins ? options.allowedOrigins.includes(origin) : false;
 }
 
 export class RequestInputError extends Error {

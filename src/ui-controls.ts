@@ -13,6 +13,12 @@ import {
 } from "./ui-foundation.ts";
 import { useDirection } from "./ui-composition.ts";
 import type { FieldController } from "./ui-fields.ts";
+let defaultPercentFormat: Intl.NumberFormat | undefined;
+function cachedPercentFormat(locale?: Intl.LocalesArgument, format?: Intl.NumberFormatOptions): Intl.NumberFormat {
+  return locale === undefined && format === undefined
+    ? (defaultPercentFormat ??= new Intl.NumberFormat(undefined, { style: "percent" }))
+    : new Intl.NumberFormat(locale, format ?? { style: "percent" });
+}
 
 /** A static value or an SSR-safe reactive getter. */
 export type UiReadable<T> = T | (() => T);
@@ -1560,7 +1566,7 @@ export function createMeter(options: MeterOptions): MeterController {
     name: `${id}.value`,
   });
   const percentage = computed(() => (state.value.value - range.min) / (range.max - range.min) * 100, { name: `${id}.percentage` });
-  const formatter = new Intl.NumberFormat(options.locale, options.format ?? { style: "percent" });
+  const formatter = cachedPercentFormat(options.locale, options.format);
   const formattedValue = () => formatter.format((options.format ? options.format.style === "percent" : true)
     ? percentage.value / 100
     : state.value.value);
@@ -1669,7 +1675,7 @@ export function createProgress(options: ProgressOptions): ProgressController {
   const percentage = computed(() => state.value.value === null
     ? null
     : (state.value.value - range.min) / (range.max - range.min) * 100, { name: `${id}.percentage` });
-  const formatter = new Intl.NumberFormat(options.locale, options.format ?? { style: "percent" });
+  const formatter = cachedPercentFormat(options.locale, options.format);
   const formattedValue = () => {
     const current = state.value.value;
     const percent = percentage.value;

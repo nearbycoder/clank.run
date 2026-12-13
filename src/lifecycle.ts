@@ -1,5 +1,7 @@
 /** Transparent revision, release, promotion, portability, and capacity contracts. */
 
+const LIFECYCLE_UTF8 = new TextEncoder();
+
 export type RevisionEventKind = "query" | "mutation" | "ui" | "migration" | "deploy" | "flag" | "policy" | "agent";
 export interface RevisionPatch { readonly op: "set" | "delete"; readonly path: string; readonly value?: unknown; }
 export interface RevisionEventInput { readonly id: string; readonly revision: number; readonly at: string; readonly kind: RevisionEventKind; readonly actor: string; readonly summary: string; readonly correlationId?: string; readonly parentId?: string; readonly patches?: readonly RevisionPatch[]; readonly metadata?: unknown; }
@@ -202,7 +204,7 @@ export async function createSanitizedClone<T extends Record<string, unknown>>(ro
   if (!Array.isArray(rowsInput) || rowsInput.length > 100_000) throw new TypeError("Clone rows must be an array of at most 100,000 entries.");
   if (!plain(policyInput) || !(TRANSFORMS as readonly unknown[]).includes(policyInput.default)) throw new TypeError("Clone policy is invalid.");
   exact(policyInput, ["default", "fields"], "clone policy");
-  const salt = typeof saltInput === "string" ? new TextEncoder().encode(saltInput) : saltInput;
+  const salt = typeof saltInput === "string" ? LIFECYCLE_UTF8.encode(saltInput) : saltInput;
   if (!(salt instanceof Uint8Array) || salt.byteLength < 16) throw new TypeError("Clone salt must contain at least 16 bytes.");
   const fields = policyInput.fields ?? {};
   if (!plain(fields) || Object.keys(fields).length > 10_000) throw new TypeError("Clone policy fields must be an object with at most 10,000 entries.");
@@ -222,7 +224,7 @@ export async function createSanitizedClone<T extends Record<string, unknown>>(ro
       if (transform === "keep") output[key] = data(value, `clone field ${key}`);
       else if (transform === "redact") { output[key] = "[redacted]"; redacted.add(key); }
       else {
-        const digest = (await sha256(concat(salt, new TextEncoder().encode(canonical(value))))).slice(0, 24);
+        const digest = (await sha256(concat(salt, LIFECYCLE_UTF8.encode(canonical(value))))).slice(0, 24);
         output[key] = transform === "email" ? `preview+${digest}@example.invalid` : `hash_${digest}`;
         redacted.add(key);
       }
@@ -271,7 +273,7 @@ function percent(value: number): string { return `${(value * 100).toFixed(2)}%`;
 function data(value: unknown, label: string): any { try { return freezeDeep(JSON.parse(canonical(value))); } catch { throw new TypeError(`${label} must be JSON data.`); } }
 function freezeDeep(value: any): any { if (value && typeof value === "object") { for (const item of Object.values(value)) freezeDeep(item); Object.freeze(value); } return value; }
 function canonical(value: unknown): string { if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value); if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value); if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`; if (plain(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`; throw new TypeError("Value is not JSON data."); }
-async function sha256(value: string | Uint8Array): Promise<string> { const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value; return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource))].map((byte) => byte.toString(16).padStart(2, "0")).join(""); }
+async function sha256(value: string | Uint8Array): Promise<string> { const bytes = typeof value === "string" ? LIFECYCLE_UTF8.encode(value) : value; return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource))].map((byte) => byte.toString(16).padStart(2, "0")).join(""); }
 function concat(left: Uint8Array, right: Uint8Array): Uint8Array { const output = new Uint8Array(left.byteLength + right.byteLength); output.set(left); output.set(right, left.byteLength); return output; }
 function base64url(value: Uint8Array): string { let binary = ""; for (const byte of value) binary += String.fromCharCode(byte); return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, ""); }
 function fromBase64url(value: unknown): Uint8Array { if (typeof value !== "string" || !/^[A-Za-z0-9_-]*$/u.test(value)) throw new TypeError("Portable content is invalid."); const padded = value.replace(/-/gu, "+").replace(/_/gu, "/") + "=".repeat((4 - value.length % 4) % 4); const binary = atob(padded); return Uint8Array.from(binary, (character) => character.charCodeAt(0)); }
