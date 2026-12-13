@@ -1568,9 +1568,7 @@ function setAttributeValue(element: Element, name: string, value: unknown): void
 }
 
 const INTERACTIVE = new Set(["A", "BUTTON", "INPUT", "SELECT", "SUMMARY", "TEXTAREA"]);
-function drainCleanups(list?: Cleanup[]): Cleanup[] {
-  return list && list.length ? list.splice(0).reverse() : [];
-}
+function drainCleanups(list?: Cleanup[]): Cleanup[] { return list?.length ? list.splice(0).reverse() : []; }
 function isInteractiveElement(element: Element): boolean { return INTERACTIVE.has(element.tagName); }
 
 const knownClasses = new Map<string, string>();
