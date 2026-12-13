@@ -4,6 +4,7 @@ import { signWebhook } from "./services.ts";
 import type { AuthDefinition } from "./auth.ts";
 import { s } from "./ai.ts";
 import { SQLITE_INTERNAL } from "./sqlite-internal.ts";
+const OUTBOX_UTF8 = new TextEncoder();
 
 export interface WebhookAttempt { readonly attempt: number; readonly generation: number; readonly status: number | null; readonly secretVersion: string | null; readonly outcome: string; readonly createdAt: number; }
 export interface WebhookDelivery { readonly id: string; readonly endpoint: string; readonly event: string; readonly state: string; readonly attempts: number; readonly jobId: string; readonly generation: number; readonly status: number | null; readonly secretVersion: string | null; readonly createdAt: number; }
@@ -66,7 +67,7 @@ export async function openWebhookOutbox(options: WebhookOutboxOptions): Promise<
  runtime=await openBackend(definition,{path:options.path,prefix:options.prefix??"__clank/webhooks",onError:options.onError});
  return{handle:request=>runtime.handle(request),publish(input){
    if(!endpoints.has(input.endpoint)||!/^[A-Za-z0-9._-]{1,120}$/.test(input.event))throw new TypeError("Unknown webhook endpoint or invalid event.");
-   const payload=JSON.stringify(input.payload);if(payload===undefined||new TextEncoder().encode(payload).length>65536)throw new TypeError("Webhook payload must be bounded JSON.");
+   const payload=JSON.stringify(input.payload);if(payload===undefined||OUTBOX_UTF8.encode(payload).length>65536)throw new TypeError("Webhook payload must be bounded JSON.");
    return runtime.database.transaction(db=>{
      const user=runtime.database[SQLITE_INTERNAL].prepare("SELECT disabled FROM clank_auth_users WHERE id = ?").get(input.userId);if(!user||Number(user.disabled)!==0)throw new Error("Webhook owner is unavailable.");
      const existing=db.table("webhookDeliveries").query().where("key",input.key).first();

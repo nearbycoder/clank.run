@@ -3,6 +3,9 @@ import { exactRequest, registerRequestHandoff, type ExactRequest } from "./secur
 import type { SQLiteInternal } from "./sqlite-internal.ts";
 import type { DeploymentProviderCanaryBinding, DeploymentProviderCanaryRetirement } from "./provider-service.ts";
 
+const SHADOW_UTF8_ENCODER = new TextEncoder();
+const SHADOW_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 /** @internal Explicit platform maxima; no implicit widening or enablement. */
 export interface PlatformShadowPolicy {
   readonly revision: number;
@@ -220,7 +223,7 @@ const shadowBinding = (value: unknown): DeploymentProviderCanaryBinding => {
 };
 const shadowBoundedJson = (value: unknown, maximum: number): string => {
   const serialized = JSON.stringify(value);
-  if (typeof serialized !== "string" || new TextEncoder().encode(serialized).byteLength>maximum) shadowInvalid("SHADOW_STATE_INVALID");
+  if (typeof serialized !== "string" || SHADOW_UTF8_ENCODER.encode(serialized).byteLength>maximum) shadowInvalid("SHADOW_STATE_INVALID");
   return serialized;
 };
 
@@ -288,7 +291,7 @@ export function normalizeShadowOperation(value: unknown, projectId: string, epoc
 }
 
 export function readShadowRecord(row: Record<string,unknown>, projectId:string, hash:(value:string)=>string): ShadowRecord {
-  if(row.project_id!==projectId || row.protocol!==2 || typeof row.operation!=="string" || new TextEncoder().encode(row.operation).byteLength>64*1024)shadowInvalid("SHADOW_STATE_INVALID");
+  if(row.project_id!==projectId || row.protocol!==2 || typeof row.operation!=="string" || SHADOW_UTF8_ENCODER.encode(row.operation).byteLength>64*1024)shadowInvalid("SHADOW_STATE_INVALID");
   const epoch=shadowInteger(row.epoch),operation=normalizeShadowOperation(JSON.parse(row.operation),projectId,epoch,hash);
   if(operation.updatedAt!==row.updated_at || JSON.stringify(operation)!==row.operation)shadowInvalid("SHADOW_STATE_INVALID");
   return Object.freeze({protocol:2,epoch,operation,serialized:row.operation});
@@ -350,14 +353,14 @@ function reportDigest(identity: ShadowReplayIdentity, report: ShadowReport, hash
 }
 function decodeReplay(row: Record<string,unknown>, projectId: string, hash: ShadowHash): ShadowReplay {
   const code="SHADOW_STATE_INVALID";
-  if(typeof row.receipt_json!=="string" || new TextEncoder().encode(row.receipt_json).byteLength>16*1024)shadowInvalid(code);
+  if(typeof row.receipt_json!=="string" || SHADOW_UTF8_ENCODER.encode(row.receipt_json).byteLength>16*1024)shadowInvalid(code);
   const raw=closedShadowObject(JSON.parse(row.receipt_json),["protocol","identity","reportDigest"],code),identity=normalizeReplayIdentity(raw.identity,projectId);
   const receipt=Object.freeze({protocol:1 as const,identity,reportDigest:shadowDigest(raw.reportDigest)});
   if(raw.protocol!==1 || JSON.stringify(receipt)!==row.receipt_json || row.project_id!==projectId || row.session_id!==identity.sessionId
     || row.idempotency_key_digest!==identity.idempotencyKeyDigest || row.input_digest!==identity.inputDigest)shadowInvalid(code);
   let report:ShadowReport|null=null;
   if(row.report_json!==null){
-    if(typeof row.report_json!=="string" || new TextEncoder().encode(row.report_json).byteLength>32*1024)shadowInvalid(code);
+    if(typeof row.report_json!=="string" || SHADOW_UTF8_ENCODER.encode(row.report_json).byteLength>32*1024)shadowInvalid(code);
     report=normalizeShadowReport(JSON.parse(row.report_json),identity.policy.maxAttempts);
     if(JSON.stringify(report)!==row.report_json || reportDigest(identity,report,hash)!==receipt.reportDigest)shadowInvalid(code);
   } else if(identity.phase!=="complete")shadowInvalid(code);
@@ -849,14 +852,14 @@ function reviewBytes(value:string):Uint8Array {
 export function shadowReviewToken(payload:ShadowReviewPayload,sign:(canonical:string)=>Uint8Array):string {
   const canonical=JSON.stringify(normalizeShadowReview(payload)),signature=sign(canonical);
   if(!(signature instanceof Uint8Array) || signature.byteLength!==32)shadowInvalid("SHADOW_REVIEW_INVALID");
-  return "clankshr1."+reviewBase64(new TextEncoder().encode(canonical))+"."+reviewBase64(signature);
+  return "clankshr1."+reviewBase64(SHADOW_UTF8_ENCODER.encode(canonical))+"."+reviewBase64(signature);
 }
 export function parseShadowReviewToken(token:unknown):Readonly<{payload:ShadowReviewPayload;canonical:string;signature:Uint8Array}> {
   if(typeof token!=="string" || token.length>4150 || !/^clankshr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u.test(token))shadowInvalid("SHADOW_REVIEW_INVALID");
   const parts=token.split("."),bytes=reviewBytes(parts[1]!),signature=reviewBytes(parts[2]!);
   if(bytes.byteLength>3072 || signature.byteLength!==32 || reviewBase64(bytes)!==parts[1] || reviewBase64(signature)!==parts[2])shadowInvalid("SHADOW_REVIEW_INVALID");
   let canonical:string,payload:ShadowReviewPayload;
-  try{canonical=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);payload=normalizeShadowReview(JSON.parse(canonical));}catch{shadowInvalid("SHADOW_REVIEW_INVALID");}
+  try{canonical=SHADOW_STRICT_UTF8.decode(bytes);payload=normalizeShadowReview(JSON.parse(canonical));}catch{shadowInvalid("SHADOW_REVIEW_INVALID");}
   if(JSON.stringify(payload)!==canonical)shadowInvalid("SHADOW_REVIEW_INVALID");
   return Object.freeze({payload,canonical,signature});
 }
@@ -961,7 +964,7 @@ export function normalizeShadowCursor(value:unknown):ShadowCursor {
   return Object.freeze({version:1,projectId:raw.projectId,ceilingEpoch:Number(raw.ceilingEpoch),beforeEpoch:Number(raw.beforeEpoch)});
 }
 export function shadowCursorToken(value:ShadowCursor,sign:(canonical:string)=>Uint8Array):string {
-  const canonical=JSON.stringify(normalizeShadowCursor(value)),bytes=new TextEncoder().encode(canonical),signature=sign(canonical);
+  const canonical=JSON.stringify(normalizeShadowCursor(value)),bytes=SHADOW_UTF8_ENCODER.encode(canonical),signature=sign(canonical);
   if(bytes.byteLength>256 || !(signature instanceof Uint8Array) || signature.byteLength!==32)shadowInvalid("SHADOW_CURSOR_INVALID");
   return "clankshc1."+reviewBase64(bytes)+"."+reviewBase64(signature);
 }
@@ -971,7 +974,7 @@ export function parseShadowCursorToken(value:unknown):Readonly<{payload:ShadowCu
     if(typeof value!=="string" || value.length>512 || !/^clankshc1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u.test(value))shadowInvalid(code);
     const parts=value.split("."),bytes=reviewBytes(parts[1]!),signature=reviewBytes(parts[2]!);
     if(bytes.byteLength>256 || signature.byteLength!==32 || reviewBase64(bytes)!==parts[1] || reviewBase64(signature)!==parts[2])shadowInvalid(code);
-    const canonical=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),payload=normalizeShadowCursor(JSON.parse(canonical));
+    const canonical=SHADOW_STRICT_UTF8.decode(bytes),payload=normalizeShadowCursor(JSON.parse(canonical));
     if(JSON.stringify(payload)!==canonical)shadowInvalid(code);
     return Object.freeze({payload,canonical,signature});
   }catch{shadowInvalid(code);}

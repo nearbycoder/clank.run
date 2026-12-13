@@ -682,7 +682,7 @@ export async function openBucketManager(options: OpenBucketManagerOptions): Prom
   const basePath = safeBasePath(options.basePath ?? "/__clank/buckets");
   const publicOrigin = options.publicOrigin === undefined ? "" : safeOrigin(options.publicOrigin);
   const signingBytes = typeof options.signingKey === "string"
-    ? new TextEncoder().encode(options.signingKey)
+    ? BUCKET_UTF8_ENCODER.encode(options.signingKey)
     : copyBytes(options.signingKey);
   if (signingBytes.byteLength < 32 || signingBytes.byteLength > 4_096) {
     throw new TypeError("Bucket signing key must contain between 32 and 4096 bytes.");
@@ -1444,8 +1444,8 @@ export async function openBucketManager(options: OpenBucketManagerOptions): Prom
   };
 
   const signCapability = async (capability: Capability): Promise<string> => {
-    const payload = base64Url(new TextEncoder().encode(JSON.stringify(capability)));
-    const signature = await crypto.subtle.sign("HMAC", await cryptoKey, new TextEncoder().encode(payload));
+    const payload = base64Url(BUCKET_UTF8_ENCODER.encode(JSON.stringify(capability)));
+    const signature = await crypto.subtle.sign("HMAC", await cryptoKey, BUCKET_UTF8_ENCODER.encode(payload));
     return `${payload}.${base64Url(new Uint8Array(signature))}`;
   };
 
@@ -1458,7 +1458,7 @@ export async function openBucketManager(options: OpenBucketManagerOptions): Prom
     const expected = new Uint8Array(await crypto.subtle.sign(
       "HMAC",
       await cryptoKey,
-      new TextEncoder().encode(payload),
+      BUCKET_UTF8_ENCODER.encode(payload),
     ));
     let actual: Uint8Array;
     try { actual = fromBase64Url(signature); }
@@ -1468,7 +1468,7 @@ export async function openBucketManager(options: OpenBucketManagerOptions): Prom
     }
     let decoded: unknown;
     try {
-      decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(payload)));
+      decoded = JSON.parse(BUCKET_STRICT_UTF8.decode(fromBase64Url(payload)));
     } catch {
       throw new BucketError(401, "INVALID_CAPABILITY", "Upload capability is invalid.");
     }
@@ -1813,7 +1813,12 @@ export async function openBucketManager(options: OpenBucketManagerOptions): Prom
         return new Response("Not found", { status: 404 });
       }
       if (url.pathname === basePath && request.method === "GET") return await bucketBrowser(url, context);
-      const segments = url.pathname.slice(basePath.length).split("/").filter(Boolean).map((value) => decodePath(value));
+      const rawSegments = url.pathname.slice(basePath.length).split("/");
+      const segments: string[] = [];
+      for (let i = 0; i < rawSegments.length; i++) {
+        const part = rawSegments[i]!;
+        if (part) segments.push(decodePath(part));
+      }
       if (segments.length < 2) throw new BucketError(404, "BUCKET_ROUTE_NOT_FOUND", "Bucket route not found.");
       const [bucketName, operation, value, generation] = segments;
       const definition = definitionFor(bucketName!);
@@ -2601,14 +2606,18 @@ function quotaError(definition: BucketDefinition, usage: BucketUsage, uploadByte
   });
 }
 
+const BUCKET_UTF8_ENCODER = new TextEncoder();
+const BUCKET_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const BUCKET_SIZE_UNITS = ["KiB", "MiB", "GiB", "TiB"] as const;
+
 function encodeCursor(value: { updatedAt: number; id: string }): string {
-  return base64Url(new TextEncoder().encode(JSON.stringify(value)));
+  return base64Url(BUCKET_UTF8_ENCODER.encode(JSON.stringify(value)));
 }
 
 function parseCursor(value: string): { updatedAt: number; id: string } {
   if (typeof value !== "string" || value.length > 512) throw new BucketError(400, "INVALID_CURSOR", "List cursor is invalid.");
   let parsed: unknown;
-  try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(value))); }
+  try { parsed = JSON.parse(BUCKET_STRICT_UTF8.decode(fromBase64Url(value))); }
   catch { throw new BucketError(400, "INVALID_CURSOR", "List cursor is invalid."); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new BucketError(400, "INVALID_CURSOR", "List cursor is invalid.");
   const raw = parsed as Record<string, unknown>;
@@ -2645,10 +2654,9 @@ function escapeHtml(value: unknown): string {
 
 function formatFileSize(value: number): string {
   if (value < 1_024) return `${value} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
   let amount = value;
   let unit = "B";
-  for (const candidate of units) {
+  for (const candidate of BUCKET_SIZE_UNITS) {
     amount /= 1_024;
     unit = candidate;
     if (amount < 1_024) break;
@@ -2716,6 +2724,7 @@ function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 function decodePath(value: string): string {
+  if (!value.includes("%")) return value;
   try { return decodeURIComponent(value); }
   catch { throw new BucketError(400, "INVALID_PATH", "Bucket URL path is invalid."); }
 }
@@ -2760,7 +2769,7 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   }
   const bytes = await readRequestBytes(request, 64 * 1024);
   let parsed: unknown;
-  try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  try { parsed = JSON.parse(BUCKET_STRICT_UTF8.decode(bytes)); }
   catch { throw new BucketError(400, "INVALID_JSON", "Request body is not valid JSON."); }
   return inputObject(parsed);
 }

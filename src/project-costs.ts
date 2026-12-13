@@ -163,6 +163,8 @@ export function createProjectCostMcpTools<Context>(resolveClient: (context: Cont
 
 /** Exact operation IDs are retained across ambiguous transport failures. */
 export function createProjectCostClient(options: ProjectCostClientOptions = {}): ProjectCostClient {
+  const utf8Encoder = new TextEncoder();
+  const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
   // Kept local so this function remains safe to embed through toString().
   const acknowledge = (kind: string, project: string, input: any, value: any): void => {
     const object = (v: any) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -206,7 +208,7 @@ export function createProjectCostClient(options: ProjectCostClientOptions = {}):
     const headers = new Headers(options.headers?.());
     for (const [key, value] of Object.entries(options.auth?.csrfHeader() ?? {})) headers.set(key, value);
     const body = input === undefined ? undefined : JSON.stringify(input);
-    if (body !== undefined && new TextEncoder().encode(body).byteLength > 8_192) throw new TypeError("Cost input exceeds its envelope.");
+    if (body !== undefined && utf8Encoder.encode(body).byteLength > 8_192) throw new TypeError("Cost input exceeds its envelope.");
     if (body !== undefined) headers.set("content-type", "application/json");
     const controller = new AbortController(), chunks: Uint8Array[] = [];
     let bytes = 0, timer: ReturnType<typeof setTimeout>, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -234,7 +236,7 @@ export function createProjectCostClient(options: ProjectCostClientOptions = {}):
       const all = new Uint8Array(bytes); let offset = 0;
       for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.byteLength; }
       let result: any;
-      try { result = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(all)); }
+      try { result = JSON.parse(strictUtf8.decode(all)); }
       catch { throw new Error("Cost transport returned invalid JSON."); }
       if (!response.ok || result?.ok !== true) {
         const error = new Error("Cost access changed or the operation was rejected. Refresh before retrying.") as Error & {status: number};
@@ -355,7 +357,15 @@ export function createProjectCostView(root: HTMLElement, options: ProjectCostVie
   const currentAccount = () => {
     if (disposed || options.getAccountId() !== account) { dispose(); throw new Error("Cost account changed. Reload this view."); }
   };
-  const format = (value: string | null) => value === null ? "Unknown" : /^(?:0|[1-9][0-9]{0,49})$/u.test(value) ? new Intl.NumberFormat().format(BigInt(value)) : "Unavailable";
+  const meterLabels = {
+    storageByteMilliseconds: "Storage byte-milliseconds",
+    transferBytes: "Measured transfer bytes",
+    runtimeMilliseconds: "Measured runtime milliseconds",
+  } as const;
+  let costNumFmt: Intl.NumberFormat | undefined;
+  let costDateFmt: Intl.DateTimeFormat | undefined;
+  const formatDateTime = (value: number) => (costDateFmt ??= new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })).format(value);
+  const format = (value: string | null) => value === null ? "Unknown" : /^(?:0|[1-9][0-9]{0,49})$/u.test(value) ? (costNumFmt ??= new Intl.NumberFormat()).format(BigInt(value)) : "Unavailable";
   const manage = () => !disposed && options.canManage?.() === true;
   const disable = () => {
     if (review && !manage()) closeReview(false);
@@ -372,10 +382,9 @@ export function createProjectCostView(root: HTMLElement, options: ProjectCostVie
     summary.replaceChildren(node("p", snapshot ? `${snapshot.rateCard.currency} ${format(snapshot.amountMinor)} smallest currency units · known subtotal ${format(snapshot.knownAmountMinor)}` : "No reconciled cost measurements for this period."));
     components.replaceChildren();
     for (const component of snapshot?.components ?? []) {
-      const labels = {storageByteMilliseconds: "Storage byte-milliseconds", transferBytes: "Measured transfer bytes", runtimeMilliseconds: "Measured runtime milliseconds"};
-      components.append(node("dt", labels[component.meter]), node("dd", `${format(component.units)} units · ${format(component.amountMinor)} smallest currency units · ${component.complete ? "complete observed coverage" : "incomplete coverage"}`));
+      components.append(node("dt", meterLabels[component.meter]), node("dd", `${format(component.units)} units · ${format(component.amountMinor)} smallest currency units · ${component.complete ? "complete observed coverage" : "incomplete coverage"}`));
     }
-    if (snapshot) summary.append(node("p", `Rate card ${snapshot.rateCard.id}, revision ${snapshot.rateCard.revision} · observed through ${new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(snapshot.observedUntil)} · ${snapshot.reason}`));
+    if (snapshot) summary.append(node("p", `Rate card ${snapshot.rateCard.id}, revision ${snapshot.rateCard.revision} · observed through ${formatDateTime(snapshot.observedUntil)} · ${snapshot.reason}`));
     if (report.override) summary.append(node("p", `Override ${report.override.active ? "active" : "inactive"}: ${report.override.reason}`));
     if (!dirty && !pending && !review && !manager.contains(document.activeElement)) {
       policyVersion = report.policy?.version ?? 0; overrideVersion = report.override?.version ?? 0; overridePolicyVersion = report.policy?.version ?? 0;
@@ -429,7 +438,7 @@ export function createProjectCostView(root: HTMLElement, options: ProjectCostVie
     const minutes = Number(expiry.value);
     if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) { status.textContent = "Choose an override duration from zero through 60 minutes."; status.focus(); return; }
     const input: ProjectCostOverrideInput = {expectedVersion: overrideVersion, policyVersion: overridePolicyVersion, operationId: crypto.randomUUID(), expiresAt: minutes === 0 ? 0 : Date.now() + minutes * 60_000, reason: overrideReason.value};
-    openReview(minutes === 0 ? "Review override revocation" : "Review admission override", [`Project ${projectId} · policy version ${input.policyVersion} · override version ${input.expectedVersion}`, minutes === 0 ? "Revoke the temporary admission override immediately." : `Allow admission until ${new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(input.expiresAt)}.`, `Reason: ${input.reason}`], minutes === 0 ? "Revoke reviewed override" : "Apply reviewed override", () => { pending = {kind: "override", input}; void dispatch(); });
+    openReview(minutes === 0 ? "Review override revocation" : "Review admission override", [`Project ${projectId} · policy version ${input.policyVersion} · override version ${input.expectedVersion}`, minutes === 0 ? "Revoke the temporary admission override immediately." : `Allow admission until ${formatDateTime(input.expiresAt)}.`, `Reason: ${input.reason}`], minutes === 0 ? "Revoke reviewed override" : "Apply reviewed override", () => { pending = {kind: "override", input}; void dispatch(); });
   });
   refresh.addEventListener("click", () => { void refreshView(); }); retry.addEventListener("click", () => { void dispatch(); });
   discard.addEventListener("click", () => {

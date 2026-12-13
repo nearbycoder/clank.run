@@ -1644,8 +1644,10 @@ function finiteNumber(value: unknown, name: string, minimum: number, maximum: nu
   return value;
 }
 
+const DO_UTF8_ENCODER = new TextEncoder();
+
 function byteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return typeof Buffer === "function" ? Buffer.byteLength(value, "utf8") : DO_UTF8_ENCODER.encode(value).byteLength;
 }
 
 function safeError(error: unknown, maximum: number): string {

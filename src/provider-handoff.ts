@@ -1,6 +1,9 @@
 /** Private provider ownership, source observations and first-base workers; no readiness or writer-stop proof. */
 import { runProviderDockerClient, providerDockerTargetConfiguration, type DockerClient } from "./provider-docker-client.ts";
 import { SQLITE_INTERNAL } from "./sqlite-internal.ts";
+const HANDOFF_UTF8_ENCODER = new TextEncoder();
+const HANDOFF_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const HANDOFF_NS_RES = new Map<string, RegExp>();
 const OWNER_SQL="CREATE TABLE clank_provider_service_owner (protocol INTEGER NOT NULL CHECK(protocol=1)) STRICT";
 const MARKER_SQL=`CREATE TABLE clank_provider_handoff_owner (
   id INTEGER PRIMARY KEY CHECK(id=1),
@@ -276,7 +279,7 @@ function sourceReadiness(c:Context,grant:Row,binding:Row):Row {
   let ready:Row,packet:Row;try{ready=JSON.parse(grant.readiness_json);packet=JSON.parse(ready.initialization);}catch{fail("Provider source readiness is invalid.");}
   if(!exact(ready,["protocol","channel","initialization","initializationSha256"])||ready.protocol!=="clank-provider-source-ready/1"
     ||boundedJSON(ready,8192)!==grant.readiness_json||c.hash(grant.readiness_json)!==grant.readiness_sha256
-    ||typeof ready.initialization!=="string"||new TextEncoder().encode(ready.initialization).length>4096||c.hash(ready.initialization)!==ready.initializationSha256
+    ||typeof ready.initialization!=="string"||HANDOFF_UTF8_ENCODER.encode(ready.initialization).length>4096||c.hash(ready.initialization)!==ready.initializationSha256
     ||!exact(ready.channel,["bindingSha256","containerId","sourceIncarnation","channelId"])||ready.channel.bindingSha256!==grant.binding_sha256
     ||ready.channel.containerId!==grant.container_id||ready.channel.sourceIncarnation!==binding.sourceIncarnation||!match(ready.channel.channelId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u))fail("Provider source readiness binding differs.");
   const identity={bindingSha256:grant.binding_sha256,containerId:grant.container_id,sourceIncarnation:binding.sourceIncarnation},completion=packet.completion;
@@ -423,7 +426,7 @@ export async function initializeProviderSourceControl(token:object):Promise<void
 }
 /** Private bootstrap reader. It never admits a request or writes provider state. */
 export async function openProviderSourceReader(encoded:string){
-  if(typeof encoded!=="string"||new TextEncoder().encode(encoded).length>16384)fail("Invalid source bootstrap.");
+  if(typeof encoded!=="string"||HANDOFF_UTF8_ENCODER.encode(encoded).length>16384)fail("Invalid source bootstrap.");
   const input=JSON.parse(encoded);if(JSON.stringify(input)!==encoded)fail("Source bootstrap must use canonical JSON.");encoded="";
   const fields=["protocol","binding","bindingSha256","containerId","catalogPath","grantSecret","controlSecret","recoveryKey"],controlled=input.protocol==="clank-provider-source-bootstrap/3",remote=controlled||input.protocol==="clank-provider-source-bootstrap/2";
   if(!exact(input,controlled?[...fields,"workerChannel","controlChannel"]:remote?[...fields,"workerChannel"]:fields)||!remote&&input.protocol!=="clank-provider-source-bootstrap/1"||input.catalogPath!=="/run/clank-source/catalog.sqlite"||!match(input.bindingSha256,DIGEST)||!match(input.containerId,DIGEST))fail("Invalid source bootstrap.");
@@ -635,7 +638,7 @@ function code(error:unknown):unknown{return (error as {code?:unknown})?.code;}
 function exact(value:unknown,keys:readonly string[]):value is Row{return !!value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));}
 function match(value:unknown,pattern:RegExp):value is string{return typeof value==="string"&&pattern.test(value);}
 function positive(value:unknown):value is number{return Number.isSafeInteger(value)&&Number(value)>0;}
-function boundedJSON(value:unknown,maximum:number):string {const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>maximum)fail();return text;}
+function boundedJSON(value:unknown,maximum:number):string {const text=JSON.stringify(value);if(HANDOFF_UTF8_ENCODER.encode(text).length>maximum)fail();return text;}
 function singleton(database:any,table:string):Row {const rows=database.prepare(`SELECT * FROM ${table} LIMIT 2`).all();if(rows.length!==1)fail();return rows[0];}
 function current(owner:ProviderServiceOwnership,preAdmission=false):Context {
   const c=owners.get(owner);if(!c||c.closed||c.failed||!c.database.isTransaction||preAdmission&&c.mode!=="pre-admission")fail("A current pre-admission native provider owner is required.");
@@ -1186,7 +1189,7 @@ export async function readProviderSourceSpool(bridge:ProviderHandoffBridge,proje
       while(offset<bytes.length){const count=c.fs.readSync(file.fd,bytes,offset,bytes.length-offset,offset);if(count<1)fail("Retained source spool ended before its catalog byte count.");offset+=count;}
       const after=c.fs.fstatSync(file.fd,{bigint:true}),visible=c.fs.lstatSync(file.path,{bigint:true});
       if(before.size!==BigInt(bytes.length)||[after,visible].some(stat=>["dev","ino","size","mtimeNs","ctimeNs","mode","uid","gid","nlink"].some(key=>stat[key]!==before[key]))||c.hash(bytes as any)!==manifest.output.resultSha256)fail("Retained source spool identity or bytes changed.");
-      const body=new TextDecoder("utf-8",{fatal:true}).decode(bytes);if(Buffer.byteLength(body)!==bytes.length||c.hash(body)!==manifest.output.resultSha256)fail("Retained source spool encoding differs.");return body;
+      const body=HANDOFF_STRICT_UTF8.decode(bytes);if(Buffer.byteLength(body)!==bytes.length||c.hash(body)!==manifest.output.resultSha256)fail("Retained source spool encoding differs.");return body;
     }finally{releasePins(c,from);}
   });
 }
@@ -1674,7 +1677,7 @@ async function prepareProviderSourceChannel(
           const extra=Buffer.alloc(1);if(c.fs.readSync(source.fd,extra,0,1,offset)!==0||hash.digest("hex")!==output.resultSha256)fail("Original source output hash or final size differs.");
           if(destination!==undefined)c.fs.fsyncSync(destination);current();
         }finally{if(destination!==undefined)c.fs.closeSync(destination);}
-        const body=new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks));current();if(Buffer.byteLength(body)!==output.bytes||c.hash(body)!==output.resultSha256)fail("Original source output encoding differs.");
+        const body=HANDOFF_STRICT_UTF8.decode(Buffer.concat(chunks));current();if(Buffer.byteLength(body)!==output.bytes||c.hash(body)!==output.resultSha256)fail("Original source output encoding differs.");
         if(prior){assertPin(c,prior.file);assertPin(c,prior.manifest);if(c.fs.fstatSync(prior.file.fd).size!==output.bytes)fail("Original retained source spool size differs.");}
         else{
           const final=c.path.join(outputRoot.path,expectedKind+".json"),manifestJSON=JSON.stringify({protocol:"clank-provider-source-spool-file/2",reservationId:reservation.reservation_id,grantId:input.grantId,bindingSha256:input.bindingSha256,containerId:container.containerId,input:encoded,output});
@@ -1793,7 +1796,7 @@ function sourceMetadata(c:Context,file:Pin):string {
   const bytes=new Uint8Array(65537);let length=0;
   while(length<bytes.length){const n=c.fs.readSync(file.fd,bytes,length,bytes.length-length,length);if(n===0)break;length+=n;}
   assertPin(c,file);if(length>65536)fail("Provider source metadata exceeds its fixed bound.");
-  return new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(0,length));
+  return HANDOFF_STRICT_UTF8.decode(bytes.subarray(0,length));
 }
 /**
  * Derive source data only from an original grant lease and settled committed
@@ -1926,7 +1929,7 @@ function sourceProcText(c:Context,path:string,maximum=65536):string {
   const fd=c.fs.openSync(path,c.fs.constants.O_RDONLY|c.fs.constants.O_NOFOLLOW|c.fs.constants.O_NONBLOCK);
   try{const held=c.fs.fstatSync(fd);if(!held.isFile()||held.dev!==before.dev||held.ino!==before.ino)fail("Provider source process metadata changed.");
     const bytes=new Uint8Array(maximum+1);let length=0;while(length<bytes.length){const n=c.fs.readSync(fd,bytes,length,bytes.length-length,length);if(!n)break;length+=n;}
-    const visible=c.fs.lstatSync(path);if(visible.dev!==held.dev||visible.ino!==held.ino||length>maximum)fail("Provider source process metadata changed.");return new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(0,length));
+    const visible=c.fs.lstatSync(path);if(visible.dev!==held.dev||visible.ino!==held.ino||length>maximum)fail("Provider source process metadata changed.");return HANDOFF_STRICT_UTF8.decode(bytes.subarray(0,length));
   }finally{c.fs.closeSync(fd);}
 }
 function sourceProcess(c:Context,pid:number,containerId:string,binding:Row,channel?:SourceWorkerChannelContext,observeChannel?:()=>void,control?:SourceWorkerChannelContext,observeControl?:()=>void):{birth:string;namespaces:Record<string,string>} {
@@ -1953,7 +1956,7 @@ function sourceProcess(c:Context,pid:number,containerId:string,binding:Row,chann
     const entries=mounts.filter(row=>row[4]===target);if(entries.length!==1||entries[0].length<10||!entries[0][5].split(",").includes(option))fail("Provider source process kernel mount permissions differ.");
   }
   const namespaces:Record<string,string>={};for(const name of ["mnt","pid","net","ipc","cgroup","user"]){const link=c.fs.readlinkSync(root+"/ns/"+name),local=c.fs.readlinkSync("/proc/self/ns/"+name);
-    if(!match(link,new RegExp("^"+name+":\\[[0-9]+\\]$","u"))||(name==="user"?link!==local:link===local))fail("Provider source process namespaces differ.");namespaces[name]=link;}
+    let nsRe=HANDOFF_NS_RES.get(name);if(!nsRe){nsRe=new RegExp("^"+name+":\\[[0-9]+\\]$","u");HANDOFF_NS_RES.set(name,nsRe);}if(!match(link,nsRe)||(name==="user"?link!==local:link===local))fail("Provider source process namespaces differ.");namespaces[name]=link;}
   return {birth:fields[19],namespaces};
 }
 /** Original native proof only; serialized observations cannot mint this lease. */
@@ -2103,7 +2106,7 @@ container:ProviderSourceContainerLease,encoded:string,challenge:Uint8Array,contr
 ):Promise<ProviderSourceInitializationLease>{
 const retained=sourceContainerLeases.get(container);if(!retained)fail("A genuine provider source container lease is required.");retained.check();
 if(retained.initializationRetained)fail("Original source initialization cannot be duplicated or recycled.");
-if(typeof encoded!=="string"||new TextEncoder().encode(encoded).length>4096)fail("Source initialization response exceeds its bound.");
+if(typeof encoded!=="string"||HANDOFF_UTF8_ENCODER.encode(encoded).length>4096)fail("Source initialization response exceeds its bound.");
 const typed=Object.getPrototypeOf(Uint8Array.prototype),length=Object.getOwnPropertyDescriptor(typed,"byteLength")!.get!,backing=Object.getOwnPropertyDescriptor(typed,"buffer")!.get!,arrayLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength")!.get!;
 const copy=(value:Uint8Array)=>{try{if(!(value instanceof Uint8Array)||!ArrayBuffer.isView(value)||length.call(value)!==32)fail();arrayLength.call(backing.call(value));return new Uint8Array(value);}catch{fail("Source initialization input requires32native non-shared bytes.");}};
 const nonce=copy(challenge);let secret:Uint8Array|undefined;
@@ -2620,7 +2623,7 @@ function containerObservation(output:string,input:ProviderHandoffContainerInput,
     "run.clank.handoff.protocol":binding.protocol,"run.clank.handoff.node":domain.nodeId,"run.clank.handoff.daemon":domain.daemonId,"run.clank.handoff.domain":binding.domainSha256,"run.clank.handoff.enablement":binding.enablementId,"run.clank.handoff.index":binding.indexId,"run.clank.handoff.catalog":binding.catalogId,"run.clank.handoff.grant":binding.grantId,"run.clank.handoff.binding":input.bindingSha256,"run.clank.handoff.capsule":binding.capsuleSha256,"run.clank.handoff.incarnation":binding.sourceIncarnation,
   };
   if(!labels||typeof labels!=="object"||Array.isArray(labels)||Object.keys(labels).length>128)fail("Provider handoff container labels are invalid.");
-  const encoder=new TextEncoder();
+  const encoder=HANDOFF_UTF8_ENCODER;
   for(const [key,value] of Object.entries(labels)){if(key.includes("\0")||encoder.encode(key).length>256||typeof value!=="string"||value.includes("\0")||encoder.encode(value).length>4096||key.startsWith("run.clank.")&&!Object.hasOwn(expected,key))fail("Provider handoff container labels are invalid.");}
   if(Object.entries(expected).some(([key,value])=>!Object.hasOwn(labels,key)||labels[key]!==value)||row[0]!==input.containerId||row[1]!==binding.imageId||row[2]!==binding.imageId||row[3]!==`${binding.uid}:${binding.gid}`||row[5]!=="no"||row[6]!==0||row[15]!==0||!containerTimestamp(row[16]))fail("Provider handoff container identity differs.");
   const running=state==="started",zero="0001-01-01T00:00:00Z";

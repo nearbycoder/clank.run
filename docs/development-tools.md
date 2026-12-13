@@ -89,7 +89,7 @@ Rollback: remove `preserveDevelopmentState` registrations and `data-dev-preserve
 ## Semantic type-contract verification
 
 The runtime package still has no npm dependencies. CI provisions an external, pinned TypeScript
-5.9.3 compiler and `@types/node` 26.6.4 in a temporary tools directory. To use a separately
+5.9.3 compiler and `@types/node` 26.6.12 in a temporary tools directory. To use a separately
 provisioned trusted copy locally, build first, then run:
 
 ```sh

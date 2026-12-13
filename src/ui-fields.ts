@@ -2801,7 +2801,12 @@ function attributeEscape(value: string): string {
 
 type NumberParseResult = { kind: "empty" } | { kind: "invalid" } | { kind: "number"; value: number };
 
+const NUMBER_PARSER_CACHE = new Map<string, { parse(value: string): NumberParseResult }>();
+
 function createNumberParser(locale?: Intl.LocalesArgument, format?: Intl.NumberFormatOptions): { parse(value: string): NumberParseResult } {
+  const cacheKey = `${typeof locale === "string" ? locale : Array.isArray(locale) ? locale.join(",") : ""}|${format ? JSON.stringify(format) : ""}`;
+  const cached = NUMBER_PARSER_CACHE.get(cacheKey);
+  if (cached) return cached;
   const formatter = new Intl.NumberFormat(locale, { ...format, useGrouping: true });
   const decimalFormatter = new Intl.NumberFormat(locale, { useGrouping: true, minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const decimalParts = decimalFormatter.formatToParts(-12345.6);
@@ -2828,8 +2833,8 @@ function createNumberParser(locale?: Intl.LocalesArgument, format?: Intl.NumberF
   for (let index = 0; index < 10; index++) digits.set(digitFormatter.format(index), String(index));
   const percent = format?.style === "percent";
   const accounting = format?.currencySign === "accounting";
-  return {
-    parse(input) {
+  const parser = {
+    parse(input: string): NumberParseResult {
       let value = String(input).trim();
       if (!value) return { kind: "empty" };
       const negativeAccounting = accounting && value.startsWith("(") && value.endsWith(")");
@@ -2849,6 +2854,9 @@ function createNumberParser(locale?: Intl.LocalesArgument, format?: Intl.NumberF
       return { kind: "number", value: percent ? parsed / 100 : parsed };
     },
   };
+  if (NUMBER_PARSER_CACHE.size >= 64) NUMBER_PARSER_CACHE.clear();
+  NUMBER_PARSER_CACHE.set(cacheKey, parser);
+  return parser;
 }
 
 function normalizeNullableNumber(

@@ -9,6 +9,8 @@ import type {
 } from "./orchestration.ts";
 import { DEPLOYMENT_RUNTIME_MEDIA_TYPE } from "./runtime-placement.ts";
 
+const RUNNER_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 export const DEPLOYMENT_COORDINATOR_PREFIX = "/api/runner/v1";
 
 export interface DeploymentRegistrationAuthorization {
@@ -1324,7 +1326,7 @@ async function readJson(request: Request, limit: number): Promise<unknown> {
   if (Number.isFinite(length) && length > limit) {
     throw new CoordinatorRequestError(413, "REQUEST_TOO_LARGE", "Deployment coordinator request is too large.");
   }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request.body, limit)));
+  return JSON.parse(RUNNER_STRICT_UTF8.decode(await readBytes(request.body, limit)));
 }
 
 async function readResponseJson(response: Response, limit: number): Promise<unknown> {
@@ -1334,7 +1336,7 @@ async function readResponseJson(response: Response, limit: number): Promise<unkn
     throw new DeploymentCoordinatorError(502, "RESPONSE_TOO_LARGE", "Deployment coordinator response is too large.");
   }
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(response.body, limit)));
+    return JSON.parse(RUNNER_STRICT_UTF8.decode(await readBytes(response.body, limit)));
   } catch (error) {
     if (error instanceof DeploymentCoordinatorError) throw error;
     if (error instanceof CoordinatorRequestError && error.status === 413) {

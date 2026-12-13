@@ -780,11 +780,14 @@ function isDynamic(value: unknown, seen = new Set<unknown>()): boolean {
 }
 
 function resolveDynamic(value: unknown): unknown {
-  let current = value;
-  const seen = new Set<unknown>();
+  if (typeof value !== "function" && !isSignal(value)) return value;
+  let current: unknown = value;
+  let first: unknown = resolveDynamic;
+  let seen: Set<unknown> | undefined;
   while (typeof current === "function" || isSignal(current)) {
-    if (seen.has(current)) throw new Error("Circular reactive UI prop.");
-    seen.add(current);
+    if (current === first || seen?.has(current)) throw new Error("Circular reactive UI prop.");
+    if (first === resolveDynamic) first = current;
+    else (seen ??= new Set()).add(current);
     current = typeof current === "function"
       ? (current as () => unknown)()
       : current.value;
@@ -794,18 +797,35 @@ function resolveDynamic(value: unknown): unknown {
 
 function classString(value: unknown): string {
   const resolved = resolveDynamic(value);
-  if (Array.isArray(resolved)) return resolved.map(classString).filter(Boolean).join(" ");
+  if (typeof resolved === "string") return resolved;
+  if (Array.isArray(resolved)) {
+    let out = "";
+    for (let i = 0; i < resolved.length; i++) {
+      const part = classString(resolved[i]);
+      if (part) out = out ? `${out} ${part}` : part;
+    }
+    return out;
+  }
   if (resolved && typeof resolved === "object") {
-    return Object.entries(resolved as Record<string, unknown>)
-      .filter(([, enabled]) => Boolean(resolveDynamic(enabled)))
-      .map(([name]) => name)
-      .join(" ");
+    const rec = resolved as Record<string, unknown>;
+    let out = "";
+    for (const name in rec) {
+      if (Object.hasOwn(rec, name) && Boolean(resolveDynamic(rec[name]))) out = out ? `${out} ${name}` : name;
+    }
+    return out;
   }
   return resolved === null || resolved === undefined || resolved === false ? "" : String(resolved);
 }
 
 function mergeClassValues(values: unknown[]): string | (() => string) {
-  const read = () => values.map(classString).filter(Boolean).join(" ").trim().replace(/\s+/g, " ");
+  const read = () => {
+    let out = "";
+    for (let i = 0; i < values.length; i++) {
+      const part = classString(values[i]);
+      if (part) out = out ? `${out} ${part}` : part;
+    }
+    return out.trim().replace(/\s+/g, " ");
+  };
   return values.some((value) => isDynamic(value)) ? read : read();
 }
 

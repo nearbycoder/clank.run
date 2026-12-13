@@ -8,12 +8,18 @@ let temporaryFile = 0;
 const ensuredDirs = new Set();
 
 export async function filesUnder(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
   const output = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) output.push(...await filesUnder(path));
-    else if (entry.isSymbolicLink()) throw new Error(`Symbolic links are not compiled: ${path}`);
-    else output.push(path);
+  const subdirs = [];
+  for (const entry of entries) {
+    const entryPath = join(directory, entry.name);
+    if (entry.isDirectory()) subdirs.push(entryPath);
+    else if (entry.isSymbolicLink()) throw new Error(`Symbolic links are not compiled: ${entryPath}`);
+    else output.push(entryPath);
+  }
+  if (subdirs.length > 0) {
+    const nested = await Promise.all(subdirs.map(filesUnder));
+    for (const list of nested) output.push(...list);
   }
   return output;
 }
@@ -268,6 +274,7 @@ function compactReleaseLayout(source, preserveInteriorSpacing = false) {
   }
 
   if (code(0) === null) return source;
+  if (editStarts.length === 0) return source;
   const parts = [];
   let copied = 0;
   for (let i = 0; i < editStarts.length; i++) {
@@ -279,13 +286,16 @@ function compactReleaseLayout(source, preserveInteriorSpacing = false) {
   return parts.join("");
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 // Private Buffer-in/Buffer-out build/audit contract, not a package export.
 // Mapped copies and malformed UTF-8 stay byte-exact. Eligible declarations
 // remove code indentation/separator spacing, retaining every literal/comment byte.
 export function declarationReleaseLayout(source, { sourceMap = process.env.CLANK_SOURCE_MAPS === "1" } = {}) {
   if (sourceMap) return source;
-  const text = source.toString("utf8");
-  if (!Buffer.from(text).equals(source)) return source;
+  let text;
+  try { text = STRICT_UTF8.decode(source); }
+  catch { return source; }
   return Buffer.from(compactReleaseLayout(text, false));
 }
 
@@ -316,11 +326,16 @@ export async function build({ quiet = false, force = false } = {}) {
     fileURLToPath(new URL("./compiler.mjs", import.meta.url)),
     fileURLToPath(new URL("./tsx.mjs", import.meta.url)),
   ];
-  const toolStamps = await Promise.all(toolPaths.map(fileStamp));
+  const [toolStamps, rawCache, sources, exampleFiles] = await Promise.all([
+    Promise.all(toolPaths.map(fileStamp)),
+    force ? Promise.resolve(null) : readFile(cachePath, "utf8").catch(() => null),
+    filesUnder(sourceRoot),
+    filesUnder(join(projectRoot, "examples")),
+  ]);
   let cache = null;
-  if (!force) {
+  if (rawCache !== null) {
     try {
-      const parsed = JSON.parse(await readFile(cachePath, "utf8"));
+      const parsed = JSON.parse(rawCache);
       if (
         parsed?.version === 1
         && parsed.node === process.versions.node
@@ -337,7 +352,6 @@ export async function build({ quiet = false, force = false } = {}) {
   const nextFiles = {};
   let cacheChanged = !cache;
 
-  const sources = await filesUnder(sourceRoot);
   const expectedOutputs = new Set();
   const entries = [];
   for (const path of sources) {
@@ -354,12 +368,13 @@ export async function build({ quiet = false, force = false } = {}) {
   }
 
   const exampleRoot = join(projectRoot, "examples");
-  for (const path of (await filesUnder(exampleRoot)).filter((p) => /\.tsx?$/.test(p))) {
+  for (const path of exampleFiles) {
+    if (!/\.tsx?$/.test(path)) continue;
     const rel = relative(exampleRoot, path);
     entries.push({ kind: "example", key: `examples/${rel}`, path, output: path.replace(/\.tsx?$/, ".js") });
   }
 
-  const stamps = await Promise.all(entries.map(async (entry) => [await fileStamp(entry.path), await fileStamp(entry.output)]));
+  const stamps = await Promise.all(entries.map((entry) => Promise.all([fileStamp(entry.path), fileStamp(entry.output)])));
   const tasks = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];

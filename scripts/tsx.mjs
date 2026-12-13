@@ -243,9 +243,18 @@ function parseElement(state, start) {
   };
 }
 
+const LITERAL_KEYWORDS = new Set(["true", "false", "null", "undefined", "NaN", "Infinity"]);
+const EVENT_ATTR_RE = /^on[A-Z]/;
+const FUNC_KEYWORD_RE = /^(?:async\s+)?function\b/;
+const LOWER_TAG_RE = /^[a-z]/;
+const ENTITY_RE = /&(amp|lt|gt|quot|apos|#39);/g;
+const LEADING_WS_RE = /^\s/;
+const TRAILING_WS_RE = /\s$/;
+const WS_RUN_RE = /\s+/g;
+
 function wrapAttribute(name, code) {
   if (isLiteral(code) || isFunction(code) || code.startsWith(`${JSX}(`)) return code;
-  if (name === "key" || name === "ref" || name === "use" || name === "dangerouslySetInnerHTML" || name.startsWith("bind:") || name.startsWith("on:") || /^on[A-Z]/.test(name)) return code;
+  if (name === "key" || name === "ref" || name === "use" || name === "dangerouslySetInnerHTML" || name.startsWith("bind:") || name.startsWith("on:") || EVENT_ATTR_RE.test(name)) return code;
   return `${EXPR}(() => (${code}))`;
 }
 
@@ -256,7 +265,7 @@ function wrapChild(code) {
 
 function isFunction(code) {
   const input = code.trim();
-  if (/^(?:async\s+)?function\b/.test(input)) return true;
+  if (FUNC_KEYWORD_RE.test(input)) return true;
   let index = 0;
   if (input.startsWith("async") && !isAsciiIdentPart(input.charCodeAt(5))) index = skipSpace(input, 5);
   if (isAsciiIdentStart(input.charCodeAt(index))) {
@@ -278,7 +287,7 @@ function isFunction(code) {
 
 function isLiteral(code) {
   const input = code.trim();
-  if (["true", "false", "null", "undefined", "NaN", "Infinity"].includes(input)) return true;
+  if (LITERAL_KEYWORDS.has(input)) return true;
   const quote = input[0];
   if (quote === '"' || quote === "'") {
     let index = 1;
@@ -320,7 +329,7 @@ function decimalDigit(character) {
 }
 
 function tagExpression(tag) {
-  return /^[a-z]/.test(tag) || tag.includes("-") || tag.includes(":")
+  return LOWER_TAG_RE.test(tag) || tag.includes("-") || tag.includes(":")
     ? JSON.stringify(tag)
     : tag;
 }
@@ -329,21 +338,23 @@ const ENTITY_MAP = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'
 
 function normalizeText(value) {
   if (!value.includes("\n") && !value.includes("\r") && !value.includes("\t")) return value;
-  const lines = value.replace(/\r/g, "").replace(/\t/g, " ").split("\n");
-  if (lines.length === 1) return lines[0];
+  const cleaned = value.includes("\r") ? value.replace(/\r/g, "") : value;
+  const normalized = cleaned.includes("\t") ? cleaned.replace(/\t/g, " ") : cleaned;
+  if (!normalized.includes("\n")) return normalized;
+  const lines = normalized.split("\n");
   const words = [];
   for (let i = 0; i < lines.length; i++) {
-    const compact = lines[i].trim().replace(/\s+/g, " ");
+    const compact = lines[i].trim().replace(WS_RUN_RE, " ");
     if (compact) words.push(compact);
   }
   const text = words.join(" ");
   if (!text) return "";
-  return `${/^\s/.test(value) ? " " : ""}${text}${/\s$/.test(value) ? " " : ""}`;
+  return `${LEADING_WS_RE.test(value) ? " " : ""}${text}${TRAILING_WS_RE.test(value) ? " " : ""}`;
 }
 
 function decodeEntities(value) {
   if (!value.includes("&")) return value;
-  return value.replace(/&(amp|lt|gt|quot|apos|#39);/g, (entity, name) => ENTITY_MAP[name] ?? entity);
+  return value.replace(ENTITY_RE, (entity, name) => ENTITY_MAP[name] ?? entity);
 }
 
 function readBalanced(source, start, openCode, closeCode) {

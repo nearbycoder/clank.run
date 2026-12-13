@@ -201,7 +201,7 @@ export function createStripeBillingProvider(
       throw new BillingProviderError();
     }
     try {
-      const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
+      const value = JSON.parse(BILLING_STRICT_UTF8.decode(
         await readResponseBytes(response, MAX_API_RESPONSE_BYTES),
       ));
       if (!plain(value)) throw new TypeError("Stripe response is not an object.");
@@ -318,7 +318,7 @@ export function createStripeBillingProvider(
         const signature = request.headers.get("stripe-signature");
         if (
           !signature
-          || new TextEncoder().encode(signature).byteLength > MAX_SIGNATURE_BYTES
+          || BILLING_UTF8_ENCODER.encode(signature).byteLength > MAX_SIGNATURE_BYTES
           || /[\u0000-\u001f\u007f]/u.test(signature)
         ) throw new TypeError("Stripe signature is invalid.");
         const bytes = await readRequestBytes(request, MAX_WEBHOOK_BYTES);
@@ -329,7 +329,7 @@ export function createStripeBillingProvider(
           clock(),
           webhookToleranceMs,
         );
-        const event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        const event = JSON.parse(BILLING_STRICT_UTF8.decode(bytes));
         return normalizeStripeEvent(event, prices, liveMode, signedAt, webhookToleranceMs);
       } catch (error) {
         if (error instanceof BillingWebhookError) throw error;
@@ -368,13 +368,13 @@ async function verifyStripeSignature(
   if (!Number.isSafeInteger(timestamp) || Math.abs(now - timestamp) > tolerance) {
     throw new TypeError("Stripe signature timestamp is outside the accepted window.");
   }
-  const prefix = new TextEncoder().encode(`${timestampSeconds}.`);
+  const prefix = BILLING_UTF8_ENCODER.encode(`${timestampSeconds}.`);
   const payload = new Uint8Array(prefix.byteLength + bytes.byteLength);
   payload.set(prefix);
   payload.set(bytes, prefix.byteLength);
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(secretValue),
+    BILLING_UTF8_ENCODER.encode(secretValue),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["verify"],
@@ -639,9 +639,13 @@ function billingReturnUrl(value: unknown, name: string): string {
   return url.href;
 }
 
+const BILLING_UTF8_ENCODER = new TextEncoder();
+const BILLING_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const STRIPE_ID_SUFFIX_RE = /^[A-Za-z0-9]{3,240}$/u;
+
 function stripeId(value: unknown, prefix: string): string {
   const raw = text(value, `${prefix} ID`, prefix.length + 3, 255);
-  if (!new RegExp(`^${prefix}_[A-Za-z0-9]{3,240}$`, "u").test(raw)) {
+  if (raw.length <= prefix.length + 1 || !raw.startsWith(prefix) || raw.charCodeAt(prefix.length) !== 95 || !STRIPE_ID_SUFFIX_RE.test(raw.slice(prefix.length + 1))) {
     throw new TypeError(`Stripe ${prefix} ID is invalid.`);
   }
   return raw;

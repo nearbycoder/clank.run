@@ -3,6 +3,8 @@ import {
   deploymentDigest,
   type DeploymentBundle,
 } from "./deploy.ts";
+const PLACEMENT_UTF8_ENCODER = new TextEncoder();
+const PLACEMENT_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 export const DEPLOYMENT_RUNTIME_PROTOCOL = "clank-runtime/1";
 export const DEPLOYMENT_RUNTIME_MEDIA_TYPE = "application/vnd.clank.runtime";
@@ -153,7 +155,7 @@ export async function createDeploymentRuntimeCapsule(
       sha256: artifactSha256,
     },
   });
-  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const manifestBytes = PLACEMENT_UTF8_ENCODER.encode(JSON.stringify(manifest));
   if (manifestBytes.byteLength > resolved.maxManifestBytes) {
     throw new RangeError(`Runtime manifest exceeds ${resolved.maxManifestBytes} bytes.`);
   }
@@ -230,7 +232,7 @@ export async function decodeDeploymentRuntimeCapsule(
   const databaseStart = artifactStart + artifactLength;
   let raw: unknown;
   try {
-    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
+    raw = JSON.parse(PLACEMENT_STRICT_UTF8.decode(
       source.subarray(manifestStart, artifactStart),
     ));
   } catch {

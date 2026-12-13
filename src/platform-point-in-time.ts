@@ -57,6 +57,8 @@ const synchronous=(callback:()=>void)=>{const result:unknown=callback();if(resul
   if(result&&(typeof result==="object"||typeof result==="function")&&typeof Reflect.get(result,"then")==="function")void Promise.resolve(result).catch(()=>undefined);
   throw new TypeError("Recovery ownership assertions must complete synchronously.");
 }};
+const PLATFORM_PITR_UTF8_ENCODER = new TextEncoder();
+const PLATFORM_PITR_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 const providerBinding=(value:PointInTimeProviderBinding)=>Object.freeze({projectId:identifier(value.projectId),nodeId:identifier(value.nodeId),releaseId:identifier(value.releaseId),generation:number(value.generation,1,Number.MAX_SAFE_INTEGER)});
 
 /** Internal native platform controller; transport permissions are checked by its caller. */
@@ -84,7 +86,7 @@ export async function openPlatformPointInTime(options:{
   let enrolled=false;
   try{
     const marker=await fs.open(markerPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-    try{const stat=await marker.stat();if(!stat.isFile()||stat.nlink!==1||stat.size!==new TextEncoder().encode(markerContents).byteLength||await marker.readFile("utf8")!==markerContents)throw new Error("Invalid retained platform recovery enrollment marker.");}finally{await marker.close();}
+    try{const stat=await marker.stat();if(!stat.isFile()||stat.nlink!==1||stat.size!==PLATFORM_PITR_UTF8_ENCODER.encode(markerContents).byteLength||await marker.readFile("utf8")!==markerContents)throw new Error("Invalid retained platform recovery enrollment marker.");}finally{await marker.close();}
   }catch(error){
     if((error as {code?:string}).code!=="ENOENT")throw error;
     if(tableNames().length!==0||(await fs.readdir(directory)).length!==0)throw new Error("Unmarked retained platform recovery protocol; preserve its evidence for operator recovery.");
@@ -170,7 +172,7 @@ export async function openPlatformPointInTime(options:{
         if(cancellation.signal.aborted){aborted();return;}cancellation.signal.addEventListener("abort",aborted,{once:true});
         void Promise.resolve().then(()=>restoreKey.call(options.configuration,project,retained)).then(value=>{cleanup();resolve(value);},error=>{cleanup();reject(error);});
       });current();if(!(value instanceof Uint8Array)||value.byteLength!==32)throw new Error("Recovery key is unavailable.");key=new Uint8Array(value);
-      const result=await restorePointInTimeArchive(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(encoded)),{encryptionKey:key,targetPath,confirmation:"restore point in time",throughSequence,expectedEpoch:retained.epoch,expectedSequence:retained.sequence,expectedDigest:retained.digest,expectedBinding:retained.binding,operationId:retained.operationId,maxArchiveBytes:maxBytes,maxEntries,assertCurrent:current});current();return result;
+      const result=await restorePointInTimeArchive(JSON.parse(PLATFORM_PITR_STRICT_UTF8.decode(encoded)),{encryptionKey:key,targetPath,confirmation:"restore point in time",throughSequence,expectedEpoch:retained.epoch,expectedSequence:retained.sequence,expectedDigest:retained.digest,expectedBinding:retained.binding,operationId:retained.operationId,maxArchiveBytes:maxBytes,maxEntries,assertCurrent:current});current();return result;
     }catch(error){report(error);throw error;}finally{clearTimeout(deadline);cancellations.delete(cancellation);key?.fill(0);}
   };
   const restore=(project:string,id:string,input:{targetPath:string;throughSequence:number},assertCurrent:()=>void)=>{
@@ -260,7 +262,7 @@ export async function openPlatformPointInTime(options:{
       try{current();sourceCurrent();if(!response.ok||response.headers.get("x-clank-recovery-protocol")!=="clank-pitr-archive/1"||!response.body)throw new Error("Recovery provider did not return an authenticated checkpoint.");}catch(error){await response.body?.cancel().catch(()=>undefined);throw error;}
       const reader=response.body.getReader(),chunks:Uint8Array[]=[];let bytes=0;
       try{while(true){const part=await reader.read();current();sourceCurrent();if(part.done)break;bytes+=part.value.byteLength;if(bytes>maxBytes)throw new Error("Recovery provider archive exceeds its byte bound.");chunks.push(part.value);}}finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
-      const encoded=(globalThis as any).Buffer.concat(chunks),archive=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(encoded)) as PointInTimeArchive;
+      const encoded=(globalThis as any).Buffer.concat(chunks),archive=JSON.parse(PLATFORM_PITR_STRICT_UTF8.decode(encoded)) as PointInTimeArchive;
       if(archive.operationId!==operationId||archive.epoch!==configured.epoch&&configured.epoch!==null||configured.sequence!==null&&(archive.sequence<Number(configured.sequence)||archive.sequence===configured.sequence&&archive.digest!==configured.digest))throw new Error("Recovery checkpoint replays or changes its retained epoch/horizon.");
       // One workspace per project also blocks allocation after an interrupted
       // operation is abandoned. Never reclaim a possible old worker's files.

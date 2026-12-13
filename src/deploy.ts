@@ -1,3 +1,6 @@
+const DEPLOY_UTF8_ENCODER = new TextEncoder();
+const DEPLOY_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
 export interface DeployHealthConfig {
   path: string;
   timeoutMs: number;
@@ -162,7 +165,7 @@ export async function readDeploymentConfig(
   if (!stats.isFile()) throw new Error(`${displayName} must be a regular file.`);
   if (stats.size > 64 * 1024) throw new Error(`${displayName} exceeds 64 KiB.`);
   const contents = await fs.readFile(target, "utf8");
-  if (new TextEncoder().encode(contents).byteLength > 64 * 1024) throw new Error(`${displayName} exceeds 64 KiB.`);
+  if (DEPLOY_UTF8_ENCODER.encode(contents).byteLength > 64 * 1024) throw new Error(`${displayName} exceeds 64 KiB.`);
   let value: unknown;
   try {
     value = JSON.parse(contents);
@@ -428,8 +431,8 @@ export async function createDeploymentBundle(
   if (!files.has(config.entry)) throw new Error(`Deployment entry ${config.entry} was not packaged.`);
   if (config.jobs && !files.has(config.jobs.entry)) throw new Error(`Deployment jobs entry ${config.jobs.entry} was not packaged.`);
   const sortedFiles = [...files.values()].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
-  const configurationSha256 = await sha256(new TextEncoder().encode(JSON.stringify(config)));
-  const materialsSha256 = await sha256(new TextEncoder().encode(JSON.stringify(
+  const configurationSha256 = await sha256(DEPLOY_UTF8_ENCODER.encode(JSON.stringify(config)));
+  const materialsSha256 = await sha256(DEPLOY_UTF8_ENCODER.encode(JSON.stringify(
     sortedFiles.map(({ path, size, sha256, mode }) => ({ path, size, sha256, mode })),
   )));
   const migrationPrefix = `${config.database.migrations}/`;
@@ -454,7 +457,7 @@ export async function createDeploymentBundle(
     },
     files: sortedFiles,
   };
-  const json = new TextEncoder().encode(JSON.stringify(bundle));
+  const json = DEPLOY_UTF8_ENCODER.encode(JSON.stringify(bundle));
   const zlibName = "node:zlib";
   const { gzipSync } = await import(zlibName) as unknown as {
     gzipSync(value: Uint8Array, options: { level: number; mtime: number }): Uint8Array;
@@ -481,7 +484,7 @@ export async function decodeDeploymentBundle(
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decoded));
+    raw = JSON.parse(DEPLOY_STRICT_UTF8.decode(decoded));
   } catch {
     throw new Error("Deployment artifact payload is not valid UTF-8 JSON.");
   }
@@ -551,11 +554,11 @@ export async function decodeDeploymentBundle(
   if (!names.has(config.entry)) throw new Error("Deployment entry is missing from the artifact.");
   if (config.jobs && !names.has(config.jobs.entry)) throw new Error("Deployment jobs entry is missing from the artifact.");
   if (provenance.configurationSha256) {
-    const expected = await sha256(new TextEncoder().encode(JSON.stringify(config)));
+    const expected = await sha256(DEPLOY_UTF8_ENCODER.encode(JSON.stringify(config)));
     if (expected !== provenance.configurationSha256) throw new Error("Deployment configuration provenance does not match the artifact.");
   }
   if (provenance.materialsSha256) {
-    const expected = await sha256(new TextEncoder().encode(JSON.stringify(
+    const expected = await sha256(DEPLOY_UTF8_ENCODER.encode(JSON.stringify(
       files.map(({ path, size, sha256, mode }) => ({ path, size, sha256, mode })),
     )));
     if (expected !== provenance.materialsSha256) throw new Error("Deployment material provenance does not match the artifact.");

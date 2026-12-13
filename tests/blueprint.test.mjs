@@ -587,8 +587,8 @@ test("blueprint plans and generated files are deterministic and checksummed", as
   );
   assert.match(files.find((file) => file.path === "src/styles.css").contents, /@import "tailwindcss"/);
   const packageJson = JSON.parse(files.find((file) => file.path === "package.json").contents);
-  assert.equal(packageJson.devDependencies.tailwindcss, "^4.2.4");
-  assert.equal(packageJson.devDependencies["@tailwindcss/cli"], "^4.2.4");
+  assert.equal(packageJson.devDependencies.tailwindcss, "^4.3.5");
+  assert.equal(packageJson.devDependencies["@tailwindcss/cli"], "^4.3.5");
   assert.match(packageJson.scripts.build, /--tailwind=src\/styles\.css/);
   assert.match(packageJson.scripts.test, /node --disable-warning=ExperimentalWarning --test/u);
   assert.equal(packageJson.scripts["test:watch"].includes("--watch"), true);

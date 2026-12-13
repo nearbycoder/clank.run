@@ -1,4 +1,6 @@
 import type {AuthClient} from "./auth.ts";
+const SLO_UTF8_ENCODER = new TextEncoder();
+const SLO_UTF8_DECODER = new TextDecoder();
 export type ProjectSloWindowMinutes = 5 | 60 | 1440 | 10080;
 export type ProjectSloLatencyMs = 50 | 100 | 250 | 500 | 1000 | 2500 | 5000;
 export type ProjectSloObjective = { readonly kind: "request-success" } | { readonly kind: "latency"; readonly maximumMs: ProjectSloLatencyMs };
@@ -63,7 +65,7 @@ const exact = (value: unknown, keys: readonly string[]): Record<string, unknown>
 /** Validate and detach a policy before it crosses a persistent or agent boundary. */
 export function validateProjectSloConfiguration(value: unknown): ProjectSloConfiguration {
   const input = exact(value, ["name", "objective", "targetBasisPoints", "windowMinutes", "minimumRequests", "burnThreshold", "enabled"]);
-  if (typeof input.name !== "string" || !input.name.trim() || new TextEncoder().encode(input.name).byteLength > 160 || /[\u0000-\u001f\u007f]/u.test(input.name)) throw new TypeError("Choose an SLO name of at most 160 UTF-8 bytes.");
+  if (typeof input.name !== "string" || !input.name.trim() || SLO_UTF8_ENCODER.encode(input.name).byteLength > 160 || /[\u0000-\u001f\u007f]/u.test(input.name)) throw new TypeError("Choose an SLO name of at most 160 UTF-8 bytes.");
   const kind = (input.objective as any)?.kind;
   const objective = exact(input.objective, kind === "latency" ? ["kind", "maximumMs"] : ["kind"]);
   if (kind !== "request-success" && kind !== "latency") throw new TypeError("Unsupported SLO objective.");
@@ -120,6 +122,8 @@ export function evaluateProjectSlo(configuration: ProjectSloConfiguration, bucke
 /** Browser-safe bounded transport. Explicit exact retries remain caller decisions. */
 export function createProjectSloClient(options: ProjectSloClientOptions = {}): ProjectSloClient {
   const base = (options.url ?? "").replace(/\/$/u, "");
+  const utf8Encoder = new TextEncoder();
+  const utf8Decoder = new TextDecoder();
   const timeout = options.timeoutMs ?? 10000;
   if (!Number.isSafeInteger(timeout) || timeout < 500 || timeout > 30000) throw new TypeError("SLO timeout must be 500–30000ms.");
   const identifier = (value: string) => {
@@ -130,7 +134,7 @@ export function createProjectSloClient(options: ProjectSloClientOptions = {}): P
   const fields=(value:any,keys:readonly string[])=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
   const configKeys=['name','objective','targetBasisPoints','windowMinutes','minimumRequests','burnThreshold','enabled'];
   const canonical=(value:any)=>{
-    if(!fields(value,configKeys)||typeof value.name!=='string'||!value.name.trim()||new TextEncoder().encode(value.name).byteLength>160||/[\u0000-\u001f\u007f]/u.test(value.name))uncertain();
+    if(!fields(value,configKeys)||typeof value.name!=='string'||!value.name.trim()||utf8Encoder.encode(value.name).byteLength>160||/[\u0000-\u001f\u007f]/u.test(value.name))uncertain();
     const objective=value.objective,kind=objective?.kind;
     if(kind!=='request-success'&&kind!=='latency'||!fields(objective,kind==='latency'?['kind','maximumMs']:['kind'])||kind==='latency'&&![50,100,250,500,1000,2500,5000].includes(objective.maximumMs))uncertain();
     if(!Number.isSafeInteger(value.targetBasisPoints)||value.targetBasisPoints<9000||value.targetBasisPoints>9999||![5,60,1440,10080].includes(value.windowMinutes)||!Number.isSafeInteger(value.minimumRequests)||value.minimumRequests<1||value.minimumRequests>1000000||typeof value.burnThreshold!=='number'||!Number.isFinite(value.burnThreshold)||value.burnThreshold<1||value.burnThreshold>1000||typeof value.enabled!=='boolean')uncertain();
@@ -148,7 +152,7 @@ export function createProjectSloClient(options: ProjectSloClientOptions = {}): P
     const headers = new Headers(options.headers?.());
     for (const [name, value] of Object.entries(options.auth?.csrfHeader() ?? {})) headers.set(name, value);
     const text = body === undefined ? undefined : JSON.stringify(body);
-    if (text !== undefined && new TextEncoder().encode(text).byteLength > 16384) throw new Error("SLO request exceeds its bounded envelope.");
+    if (text !== undefined && utf8Encoder.encode(text).byteLength > 16384) throw new Error("SLO request exceeds its bounded envelope.");
     if (text !== undefined) headers.set("content-type", "application/json");
     const maximum = 1024 * 1024, chunks: Uint8Array[] = [];
     let bytes = 0;
@@ -180,7 +184,7 @@ export function createProjectSloClient(options: ProjectSloClientOptions = {}): P
     let offset = 0;
     for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
     let payload: any;
-    try { payload = JSON.parse(new TextDecoder().decode(all)); } catch { throw new Error("SLO transport returned invalid JSON."); }
+    try { payload = JSON.parse(utf8Decoder.decode(all)); } catch { throw new Error("SLO transport returned invalid JSON."); }
     if (!response.ok || payload?.ok !== true) {
       if(response.ok&&method==="POST")uncertain();
       const error = new Error("SLO access changed or the operation was rejected. Refresh before retrying.") as Error & {status: number};

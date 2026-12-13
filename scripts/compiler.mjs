@@ -3,20 +3,23 @@ import { transformTSX } from "./tsx.mjs";
 
 export { transformTSX } from "./tsx.mjs";
 
+const STRIP_ONLY = Number(process.versions.node.split(".")[0]) >= 26;
+const TS_IMPORT_RE = /(\bfrom\s+|\bimport\s*(?:\(\s*)?)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g;
+const QUERY_OR_HASH_RE = /[?#]/u;
+
 /** Compile one TypeScript or TSX module without a package dependency. */
 export function compile(source, options = {}) {
   const filename = options.filename ?? "module.ts";
   const transformed = filename.endsWith(".tsx")
     ? transformTSX(source, { importSource: options.jsxImportSource, filename, hydrationDiagnostics: options.hydrationDiagnostics }).code
     : source;
-  const stripOnly = Number(process.versions.node.split(".")[0]) >= 26;
-  let stripped = stripOnly || options.sourceMap === false;
+  let stripped = STRIP_ONLY || options.sourceMap === false;
   let javascript;
   try {
     javascript = emit(stripped ? "strip" : "transform");
   } catch (error) {
     if (!stripped || error?.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") throw error;
-    if (stripOnly) throw new SyntaxError(`${filename}: ${error.message}. On Node 26 use erasable TypeScript: explicit constructor fields, object literals instead of enums, and ES modules instead of runtime namespaces. Node 22/24 retain transform support.`, { cause: error });
+    if (STRIP_ONLY) throw new SyntaxError(`${filename}: ${error.message}. On Node 26 use erasable TypeScript: explicit constructor fields, object literals instead of enums, and ES modules instead of runtime namespaces. Node 22/24 retain transform support.`, { cause: error });
     // Older supported runtimes still transform syntax with runtime semantics.
     stripped = false;
     javascript = emit("transform");
@@ -24,19 +27,21 @@ export function compile(source, options = {}) {
   if (stripped && options.sourceMap === false) javascript = compactErasedPadding(transformed, javascript);
   // Strip mode preserves line positions. TSX maps to the lowered module just as
   // transform mode does; supply line mappings without the removed Node option.
-  if (stripOnly && options.sourceMap !== false) {
+  if (STRIP_ONLY && options.sourceMap !== false) {
+    let newlines = 0;
+    for (let i = 0; i < transformed.length; i++) if (transformed.charCodeAt(i) === 10) newlines++;
     const map = { version: 3, sources: [filename], sourcesContent: [transformed], names: [],
-      mappings: transformed.split("\n").map((_, index) => index ? "AACA" : "AAAA").join(";") };
+      mappings: newlines ? `AAAA${";AACA".repeat(newlines)}` : "AAAA" };
     javascript += `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}`;
   }
   // Match each quoted specifier once. Searching for a .ts extension inside an
   // open-ended quoted region repeatedly backtracked on hostile editor input.
   if (javascript.includes(".ts")) {
     javascript = javascript.replace(
-      /(\bfrom\s+|\bimport\s*(?:\(\s*)?)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g,
+      TS_IMPORT_RE,
       (match, prefix, literal) => {
         const specifier = literal.slice(1, -1);
-        const suffixAt = specifier.search(/[?#]/u);
+        const suffixAt = specifier.search(QUERY_OR_HASH_RE);
         const pathname = suffixAt < 0 ? specifier : specifier.slice(0, suffixAt);
         const suffix = suffixAt < 0 ? "" : specifier.slice(suffixAt);
         const extensionLength = pathname.endsWith(".tsx") ? 4 : pathname.endsWith(".ts") ? 3 : 0;

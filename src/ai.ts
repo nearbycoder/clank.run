@@ -992,10 +992,15 @@ export function inspectAgentSurface(root: ParentNode): AgentNode[] {
       || element.getAttribute("aria-hidden") === "true"
       || inputType === "hidden"
     ) return null;
-    const children = [...element.children].map(visit).filter((entry): entry is AgentNode => entry !== null);
+    const children: AgentNode[] = [];
+    const elChildren = element.children;
+    for (let i = 0; i < elChildren.length; i++) {
+      const child = visit(elChildren[i]!);
+      if (child !== null) children.push(child);
+    }
     const role = element.getAttribute("role") ?? implicitRole(tag, inputType, element);
     const id = element.getAttribute("data-clank-id") ?? element.getAttribute("id") ?? undefined;
-    const interactive = Boolean(id || role || ["a", "button", "input", "select", "textarea", "summary"].includes(tag));
+    const interactive = Boolean(id || role || AGENT_INTERACTIVE_TAGS.has(tag));
     const semantic = interactive || element.hasAttribute("data-clank-intent") || element.hasAttribute("data-clank-action");
     if (!semantic && children.length === 0) return null;
     const control = element as HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement;
@@ -1062,8 +1067,16 @@ export function inspectAgentSurface(root: ParentNode): AgentNode[] {
       ...(children.length ? { children } : {}),
     };
   };
-  return [...root.children].map(visit).filter((entry): entry is AgentNode => entry !== null);
+  const out: AgentNode[] = [];
+  const rootChildren = root.children;
+  for (let i = 0; i < rootChildren.length; i++) {
+    const child = visit(rootChildren[i]!);
+    if (child !== null) out.push(child);
+  }
+  return out;
 }
+
+const AGENT_INTERACTIVE_TAGS = new Set(["a", "button", "input", "select", "textarea", "summary"]);
 
 function booleanAttribute(value: string | null): boolean | undefined {
   return value === "true" ? true : value === "false" ? false : undefined;

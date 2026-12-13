@@ -97,7 +97,11 @@ export class ObjectStoreError extends Error {
   }
 }
 
-const LOCAL_MAGIC = new TextEncoder().encode("CLNKOBJ1\n");
+const OBJ_UTF8_ENCODER = new TextEncoder();
+const OBJ_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const LOCAL_MAGIC = OBJ_UTF8_ENCODER.encode("CLNKOBJ1\n");
+const S3_SERVICE_BYTES = OBJ_UTF8_ENCODER.encode("s3");
+const AWS4_REQUEST_BYTES = OBJ_UTF8_ENCODER.encode("aws4_request");
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /**
@@ -157,7 +161,7 @@ export async function openLocalObjectStore(
 
   const location = async (keyInput: string): Promise<{ key: string; path: string }> => {
     const key = objectKey(keyInput);
-    const digest = await sha256(new TextEncoder().encode(key));
+    const digest = await sha256(OBJ_UTF8_ENCODER.encode(key));
     return {
       key,
       path: path.join(objects, digest.slice(0, 2), `${digest}.object`),
@@ -536,7 +540,7 @@ function assertSafeLocalObject(
 }
 
 function localEnvelope(metadata: ObjectMetadata, bytes: Uint8Array): Uint8Array {
-  const encoded = new TextEncoder().encode(JSON.stringify(metadata));
+  const encoded = OBJ_UTF8_ENCODER.encode(JSON.stringify(metadata));
   if (encoded.byteLength > 16 * 1024) throw new TypeError("Object metadata is too large.");
   const output = new Uint8Array(LOCAL_MAGIC.byteLength + 4 + encoded.byteLength + bytes.byteLength);
   output.set(LOCAL_MAGIC);
@@ -553,7 +557,7 @@ function parseLocalEnvelope(
 ): StoredObject {
   if (
     envelope.byteLength < LOCAL_MAGIC.byteLength + 4
-    || !equalBytes(envelope.slice(0, LOCAL_MAGIC.byteLength), LOCAL_MAGIC)
+    || !equalBytes(envelope.subarray(0, LOCAL_MAGIC.byteLength), LOCAL_MAGIC)
   ) {
     throw new ObjectStoreError(500, "OBJECT_INTEGRITY_FAILED", "Local object envelope is invalid.");
   }
@@ -568,8 +572,8 @@ function parseLocalEnvelope(
   }
   let value: unknown;
   try {
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
-      envelope.slice(LOCAL_MAGIC.byteLength + 4, dataOffset),
+    value = JSON.parse(OBJ_STRICT_UTF8.decode(
+      envelope.subarray(LOCAL_MAGIC.byteLength + 4, dataOffset),
     ));
   } catch {
     throw new ObjectStoreError(500, "OBJECT_INTEGRITY_FAILED", "Local object metadata is invalid.");
@@ -674,16 +678,16 @@ async function signedS3Headers(input: {
     "AWS4-HMAC-SHA256",
     amzDate,
     scope,
-    await sha256(new TextEncoder().encode(canonicalRequest)),
+    await sha256(OBJ_UTF8_ENCODER.encode(canonicalRequest)),
   ].join("\n");
   const dateKey = await hmacBytes(
-    new TextEncoder().encode(date),
-    new TextEncoder().encode(`AWS4${input.secretAccessKey}`),
+    OBJ_UTF8_ENCODER.encode(date),
+    OBJ_UTF8_ENCODER.encode(`AWS4${input.secretAccessKey}`),
   );
-  const regionKey = await hmacBytes(new TextEncoder().encode(input.region), dateKey);
-  const serviceKey = await hmacBytes(new TextEncoder().encode("s3"), regionKey);
-  const signingKey = await hmacBytes(new TextEncoder().encode("aws4_request"), serviceKey);
-  const signature = hex(await hmacBytes(new TextEncoder().encode(stringToSign), signingKey));
+  const regionKey = await hmacBytes(OBJ_UTF8_ENCODER.encode(input.region), dateKey);
+  const serviceKey = await hmacBytes(S3_SERVICE_BYTES, regionKey);
+  const signingKey = await hmacBytes(AWS4_REQUEST_BYTES, serviceKey);
+  const signature = hex(await hmacBytes(OBJ_UTF8_ENCODER.encode(stringToSign), signingKey));
   headers.set(
     "authorization",
     `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
@@ -913,7 +917,7 @@ function strictLocalStore(root: string, objects: string, intakeLimit: number): S
     }
   };
   const locate = async (input: string, current: () => void) => {
-    check(current); const key = objectKey(input), digest = await sha256(new TextEncoder().encode(key)); check(current);
+    check(current); const key = objectKey(input), digest = await sha256(OBJ_UTF8_ENCODER.encode(key)); check(current);
     const shard = path.join(objects, digest.slice(0, 2)), target = path.join(shard, `${digest}.object`);
     return { key, shard, target };
   };

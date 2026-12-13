@@ -51,6 +51,11 @@ import {
 import type { JobState } from "./jobs.ts";
 
 export const DEPLOYMENT_PROVIDER_SERVICE_PROTOCOL = "clank-provider-service/1";
+const PROVIDER_UTF8_ENCODER = new TextEncoder();
+const PROVIDER_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+let cachedCanaryControlRoute: RegExp | undefined;
+let cachedProviderControlRoute: RegExp | undefined;
+
 export const DEPLOYMENT_PROVIDER_CONTROL_PREFIX = "/v1/clank/control";
 export const DEPLOYMENT_PROVIDER_SNAPSHOT_MEDIA_TYPE =
   "application/vnd.clank.provider-snapshot";
@@ -765,7 +770,7 @@ async function openOwnedDeploymentProviderService(
     return raw===null ? null : providerCanaryIssuedBinding(raw,projectId);
   };
   const candidateId = async (state: Pick<DeploymentProviderCanaryState, "primary" | "operationId" | "controllerEpoch" | "capsuleSha256">) =>
-    `canary_${await deploymentRuntimeDigest(new TextEncoder().encode([state.primary.projectId, state.primary.incarnation, state.controllerEpoch, state.operationId, state.capsuleSha256].join("\n")))}`;
+    `canary_${await deploymentRuntimeDigest(PROVIDER_UTF8_ENCODER.encode([state.primary.projectId, state.primary.incarnation, state.controllerEpoch, state.operationId, state.capsuleSha256].join("\n")))}`;
   const readCanary = async (projectId: string): Promise<ProviderCanaryJournal | null> => {
     const raw = await readPrivateJson(fs, canaryPath(projectId));
     if (raw === null) return null;
@@ -1184,7 +1189,7 @@ async function openOwnedDeploymentProviderService(
           return providerCanaryControlResponse({binding:primary});
         });
         if (!issued || operation!=="retire" && (!currentCredential || issued.serviceIncarnation!==providerIncarnation)) return denied();
-        const input=prepareRequest ? parseCanaryControlJson(header!) : parseCanaryControlJson(new TextDecoder("utf-8",{fatal:true}).decode(await readCanaryControlBody(request,Number(declared),maximum,deadline.signal)));
+        const input=prepareRequest ? parseCanaryControlJson(header!) : parseCanaryControlJson(PROVIDER_STRICT_UTF8.decode(await readCanaryControlBody(request,Number(declared),maximum,deadline.signal)));
         checkDeadline();
         const allowed=prepareRequest ? ["primary","operationId","controllerEpoch","releaseId","capsuleSha256","purpose","stateProtocol"]
           : operation==="retire" ? ["primary","operationId","controllerEpoch","releaseId","capsuleSha256","retirementEpoch"] : ["primary","operationId","controllerEpoch"];
@@ -1438,7 +1443,7 @@ async function openOwnedDeploymentProviderService(
           return controlProblem(404,"CONTROL_NOT_FOUND","Provider control endpoint not found.");
         }
       } catch {return controlProblem(404,"CONTROL_NOT_FOUND","Provider control endpoint not found.");}
-      const canaryControl=new RegExp(`^${DEPLOYMENT_PROVIDER_CONTROL_PREFIX}/([A-Za-z0-9_-]{1,128})/canary/(binding|prepare|inspect|stop|retire)$`,"u").exec(url.pathname);
+      const canaryControl=(cachedCanaryControlRoute ??= new RegExp(`^${DEPLOYMENT_PROVIDER_CONTROL_PREFIX}/([A-Za-z0-9_-]{1,128})/canary/(binding|prepare|inspect|stop|retire)$`,"u")).exec(url.pathname);
       if (canaryControl) return handleCanaryControl(request,canaryControl[1]!,canaryControl[2]!);
       const candidateProject=/^\/v1\/clank\/apps\/(canary_[a-f0-9]{64})(?:\/|$)/u.exec(url.pathname)?.[1];
       const primaryProject=candidateProject ? canaryProjectOwners.get(candidateProject) : undefined;
@@ -1468,10 +1473,10 @@ async function openOwnedDeploymentProviderService(
         responseHeaders.set("cache-control","no-store");
         return new Response(result.body,{status:result.status,statusText:result.statusText,headers:responseHeaders});
       }
-      const control = new RegExp(
+      const control = (cachedProviderControlRoute ??= new RegExp(
         `^${DEPLOYMENT_PROVIDER_CONTROL_PREFIX}/([A-Za-z0-9_-]{1,128})/(evacuate|snapshot|diagnostics|jobs(?:/(job_[a-f0-9]{32})/(cancel|retry))?)$`,
         "u",
-      ).exec(url.pathname);
+      )).exec(url.pathname);
       if (!control) {
         if (
           url.pathname === DEPLOYMENT_PROVIDER_CONTROL_PREFIX
@@ -1633,7 +1638,7 @@ async function openOwnedDeploymentProviderService(
               );
             }
             const body = JSON.stringify(diagnostics);
-            const bodyBytes = new TextEncoder().encode(body).byteLength;
+            const bodyBytes = PROVIDER_UTF8_ENCODER.encode(body).byteLength;
             if (bodyBytes > 512 * 1024) {
               throw new Error("Provider diagnostics response exceeded its bound.");
             }
@@ -2851,7 +2856,7 @@ export function deploymentProviderCanaryPath(projectId:string,operation:"binding
 
 function providerCanaryControlResponse(payload:{binding:DeploymentProviderCanaryBinding}|{state:ProviderCandidateState|null}|{retirement:DeploymentProviderCanaryRetirement}):Response {
   const body=JSON.stringify({protocol:DEPLOYMENT_PROVIDER_CANARY_CONTROL_PROTOCOL,...payload});
-  const length=new TextEncoder().encode(body).byteLength;
+  const length=PROVIDER_UTF8_ENCODER.encode(body).byteLength;
   if (length>64*1024) throw new Error("Provider canary response exceeds its bound.");
   return new Response(body,{headers:{"content-type":DEPLOYMENT_PROVIDER_CANARY_CONTROL_MEDIA_TYPE,"content-length":String(length),
     "cache-control":"private, no-store","x-content-type-options":"nosniff"}});
@@ -2919,7 +2924,7 @@ function providerJobsResponse(
     generation: binding.generation,
     ...payload,
   });
-  const bodyBytes = new TextEncoder().encode(body).byteLength;
+  const bodyBytes = PROVIDER_UTF8_ENCODER.encode(body).byteLength;
   if (bodyBytes > 512 * 1024) {
     throw new Error("Provider jobs response exceeded its bound.");
   }
@@ -2985,7 +2990,7 @@ async function readControlJson(
     offset += chunk.byteLength;
   }
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return JSON.parse(PROVIDER_STRICT_UTF8.decode(bytes));
   } catch {
     throw new TypeError("Provider control request JSON is invalid.");
   }
@@ -3016,7 +3021,7 @@ function bearerCredential(value: string | null): string | null {
 
 async function secretDigest(value: string): Promise<Uint8Array> {
   return new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    await crypto.subtle.digest("SHA-256", PROVIDER_UTF8_ENCODER.encode(value)),
   );
 }
 
@@ -3092,7 +3097,7 @@ async function atomicWriteJson(
   filename: string,
   value: unknown,
 ): Promise<void> {
-  const bytes = new TextEncoder().encode(`${JSON.stringify(value)}\n`);
+  const bytes = PROVIDER_UTF8_ENCODER.encode(`${JSON.stringify(value)}\n`);
   if (bytes.byteLength > MAX_STATE_BYTES) {
     throw new Error("Provider service state exceeds 65536 bytes.");
   }

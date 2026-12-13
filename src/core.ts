@@ -52,7 +52,7 @@ function remObs(s: Source, o: Observer): void {
   if (x === o) s.obs = null;
   else if (Array.isArray(x)) {
     const i = x.indexOf(o);
-    if (i >= 0) { x.splice(i, 1); if (!x.length) s.obs = null; }
+    if (i >= 0) { x.splice(i, 1); if (x.length < 2) s.obs = x[0] ?? null; }
   }
 }
 
@@ -263,7 +263,7 @@ export function signal<T>(v: T, opts?: SignalOptions<T>): ReactiveSignal<T> {
 }
 
 export function isSignal(v: unknown): v is ReactiveSignal<unknown> | Computed<unknown> {
-  return Boolean(v && typeof v === "object" && (v as Record<PropertyKey, unknown>)[SIGNAL]);
+  return !!(v && typeof v === "object" && (v as Record<PropertyKey, unknown>)[SIGNAL]);
 }
 
 export class Computed<T> implements Source, Observer {
@@ -415,8 +415,7 @@ class ReactiveEffect implements Observer {
   dispose(): void {
     if (!this.active) return;
     emit("dispose", this);
-    this.active = false;
-    this.queued = false;
+    this.active = this.queued = false;
     detach(this);
     const cl = this._cl;
     if (cl) {
@@ -487,17 +486,15 @@ export function createRoot<T>(cb: (dispose: Cleanup) => T): T {
   const dispose: Cleanup & { [ROOT_CLEANUP_STATE]?: Scope } = () => {
     if (!scope.active) return;
     scope.active = false;
-    if (!scope.cleanups.length) return;
-    const errs: unknown[] = [];
+    const c = scope.cleanups;
+    if (!c.length) return;
+    let errs: unknown[] | undefined;
     const prev = curObs;
     curObs = null;
     try {
-      for (const cl of scope.cleanups.splice(0).reverse()) {
-        try { cl(); } catch (err) { errs.push(err); }
-      }
-    } finally { curObs = prev; }
-    if (errs.length === 1) throw errs[0];
-    if (errs.length > 1) throw new AggregateError(errs, "Multiple Clank cleanup callbacks failed.");
+      for (let i = c.length; i--;) try { c[i]!(); } catch (err) { (errs ??= []).push(err); }
+    } finally { c.length = 0; curObs = prev; }
+    if (errs) throw errs.length > 1 ? new AggregateError(errs, "Multiple Clank cleanup callbacks failed.") : errs[0];
   };
   dispose[ROOT_CLEANUP_STATE] = scope;
   curScope = scope;
@@ -533,7 +530,7 @@ export function store<T extends object>(initial: T): T {
   const arr = Array.isArray(initial) ? initial as unknown[] : undefined;
   const arrVer = arr ? new ReactiveSignal(0) : undefined;
   const wrap = (v: unknown) => v && typeof v === "object" ? store(v as object) : v;
-  const arrIter = function* () { arrVer!.get(); for (const v of arr!) yield wrap(v); };
+  function* arrIter() { arrVer!.get(); for (const v of arr!) yield wrap(v); }
   const proxied = new Proxy(initial, {
     get(t, k, rec) {
       if (k === STORE) return true;
@@ -590,7 +587,7 @@ export function store<T extends object>(initial: T): T {
 }
 
 export function isStore(v: unknown): boolean {
-  return Boolean(v && typeof v === "object" && (v as Record<PropertyKey, unknown>)[STORE]);
+  return !!(v && typeof v === "object" && (v as Record<PropertyKey, unknown>)[STORE]);
 }
 
 export function toRaw<T>(v: T): T {
@@ -600,14 +597,10 @@ export function toRaw<T>(v: T): T {
 export function snapshot<T>(v: T): T {
   if (isSignal(v)) return snapshot(v.peek()) as T;
   if (Array.isArray(v)) return v.map(snapshot) as T;
-  if (v && typeof v === "object") {
-    const out: Record<PropertyKey, unknown> = {};
-    for (const k of Reflect.ownKeys(v as object)) {
-      Object.defineProperty(out, k, { value: snapshot((v as Record<PropertyKey, unknown>)[k]), enumerable: true, configurable: true, writable: true });
-    }
-    return out as T;
-  }
-  return v;
+  if (!v || typeof v !== "object") return v;
+  const out: Record<PropertyKey, unknown> = {};
+  for (const k of Reflect.ownKeys(v as object)) Object.defineProperty(out, k, { value: snapshot((v as Record<PropertyKey, unknown>)[k]), enumerable: true, configurable: true, writable: true });
+  return out as T;
 }
 
 export type ResourceStatus = "idle" | "loading" | "ready" | "refreshing" | "error";
@@ -680,6 +673,6 @@ export async function consumeStream<T>(
   reduce: (current: T, chunk: T) => T = (_c, chunk) => chunk,
 ): Promise<ReactiveSignal<T>> {
   const out = signal(initial);
-  for await (const chunk of iterable) out.update((c) => reduce(c, chunk));
+  for await (const chunk of iterable) out.set((c) => reduce(c, chunk));
   return out;
 }

@@ -2,6 +2,10 @@ import { functionPath, type FunctionReference, type SyncClient } from "./backend
 import type { BucketAttachmentReference, BucketClient, BucketObject } from "./buckets.ts";
 type InputOf<R> = R extends FunctionReference<any, infer Input, any> ? Input : never;
 
+const ATTACHMENT_UTF8 = new TextEncoder();
+let attachmentNumFormat: Intl.NumberFormat | undefined;
+const formatAttachmentNum = (value: number) => (attachmentNumFormat ??= new Intl.NumberFormat()).format(value);
+
 export type OfflineAttachmentStatus = "pending" | "uploading" | "attaching" | "failed";
 export interface OfflineAttachment {
   readonly id: string;
@@ -98,7 +102,7 @@ export async function openOfflineAttachmentQueue(options: OfflineAttachmentQueue
       if (row.object && (Object.keys(row.object).sort().join(",") !== "bucket,generation,key,objectId,sha256" || row.object.bucket !== bucketName || row.object.key !== row.key
         || row.object.sha256 !== row.sha256 || typeof row.object.objectId !== "string" || typeof row.object.generation !== "string" || !/^[A-Za-z0-9_-]{1,256}$/u.test(row.object.objectId) || !/^[A-Za-z0-9_-]{1,256}$/u.test(row.object.generation))) throw new Error("Invalid stored attachment acknowledgment.");
       if (row.object !== null && !row.object || row.status === "attaching" && !row.object) throw new Error("Invalid stored attachment state.");
-      const size = new TextEncoder().encode(JSON.stringify(row.input)).length; if (size > 16384) throw new Error("Attachment arguments exceed their bound.");
+      const size = ATTACHMENT_UTF8.encode(JSON.stringify(row.input)).length; if (size > 16384) throw new Error("Attachment arguments exceed their bound.");
       bytes += row.size; jsonBytes += size;
     }
     if (bytes > totalMaximum || jsonBytes > 1024*1024) throw new Error("Offline attachments exceed their storage bound.");
@@ -134,7 +138,7 @@ export async function openOfflineAttachmentQueue(options: OfflineAttachmentQueue
     async enqueue(reference,input,value) {
       current(); if (!(value instanceof Blob) || value.size > blobMaximum) throw new Error("Attachment exceeds its Blob bound.");
       const path = functionPath(reference), serialized = JSON.stringify(input);
-      if (!serialized || new TextEncoder().encode(serialized).length > 16384) throw new Error("Attachment arguments exceed their bound.");
+      if (!serialized || ATTACHMENT_UTF8.encode(serialized).length > 16384) throw new Error("Attachment arguments exceed their bound.");
       const captured = JSON.parse(serialized); if (!captured || typeof captured !== "object" || Array.isArray(captured) || Object.hasOwn(captured,"attachment")) throw new TypeError("Attachment arguments must be a JSON object without attachment.");
       const contentType=(value.type.split(";",1)[0]||"application/octet-stream").trim().toLowerCase();
       if(!/^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/u.test(contentType))throw new TypeError("Invalid attachment content type.");
@@ -225,8 +229,8 @@ export function mountOfflineAttachmentQueue(container: HTMLElement, queue: Offli
   };
   const render = (items: readonly OfflineAttachment[]) => { if(closed)return;generation++;const serialized=JSON.stringify(items);if(serialized===previous)return;previous=serialized;
     const focused=(list.contains(document.activeElement) ? document.activeElement : null) as HTMLElement|null,tag=focused?.dataset.attachmentAction,identity=focused?.dataset.attachmentId;let restored:HTMLButtonElement|undefined;
-    controls.clear();list.replaceChildren(); status.textContent = `${new Intl.NumberFormat().format(items.length)} pending attachment${items.length === 1 ? "" : "s"}`;
-    for (const item of items) { const row=document.createElement("li"), copy=document.createElement("span"), buttons:HTMLButtonElement[]=[];controls.set(item.id,buttons);row.style.overflowWrap="anywhere";copy.textContent=`${item.path} · ${new Intl.NumberFormat().format(item.size)} bytes · ${item.status}${item.errorCode ? " · "+item.errorCode : ""}`;row.append(copy);
+    controls.clear();list.replaceChildren(); status.textContent = `${formatAttachmentNum(items.length)} pending attachment${items.length === 1 ? "" : "s"}`;
+    for (const item of items) { const row=document.createElement("li"), copy=document.createElement("span"), buttons:HTMLButtonElement[]=[];controls.set(item.id,buttons);row.style.overflowWrap="anywhere";copy.textContent=`${item.path} · ${formatAttachmentNum(item.size)} bytes · ${item.status}${item.errorCode ? " · "+item.errorCode : ""}`;row.append(copy);
       for (const [label,action] of [["Retry",() => queue.retry(item.id)],["Discard local copy",() => queue.discard(item.id)]] as const) { const button=document.createElement("button");button.type="button";button.textContent=label;button.setAttribute("aria-label",`${label} for attachment ${item.key}`);button.style.touchAction="manipulation";button.dataset.attachmentAction=label;button.dataset.attachmentId=item.id;button.disabled=item.status==="uploading"||item.status==="attaching";if(identity===item.id&&tag===label)restored=button;
         button.onclick=async()=>{
           if(closed||!button.isConnected||button.disabled||pending.has(item.id))return;

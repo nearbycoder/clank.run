@@ -2,6 +2,8 @@ import type { AnyBackendFunction, BackendDefinition, FunctionTree } from "./back
 import type { MutationReceiptOptions } from "./mutation-receipts.ts";
 import { isBuiltinSchema } from "./schema-internal.ts";
 
+const OPENAPI_UTF8 = new TextEncoder();
+
 export interface OpenAPIOptions {
   readonly title: string;
   readonly version: string;
@@ -87,7 +89,7 @@ export function exportBackendOpenAPI(definition: BackendDefinition<any, any, any
   }
   const document: OpenAPIDocument = { openapi: "3.1.1", info: { title: options.title, version: options.version }, servers: [{ url: server.href.replace(/\/$/u, "") }], paths,
     components: { schemas, securitySchemes: authentication ? { sessionCookie: { type: "apiKey", in: "cookie", name: authentication.cookie.name ?? (secure ? "__Host-clank-id" : "clank-id") } } : {} } };
-  if (new TextEncoder().encode(JSON.stringify(document)).length > 1024 * 1024) throw new RangeError("OpenAPI document exceeds 1 MiB.");
+  if (OPENAPI_UTF8.encode(JSON.stringify(document)).length > 1024 * 1024) throw new RangeError("OpenAPI document exceeds 1 MiB.");
   return document;
 }
 

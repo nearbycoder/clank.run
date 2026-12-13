@@ -5,6 +5,12 @@ import { runProviderDockerClient, type DockerClient } from "./provider-docker-cl
 const proofs = new WeakMap<object, { check(): void; verifyStopped(): Promise<void>; finalize(permit: object): Promise<void>; close(): void }>();
 const fail = (message: string): never => { throw new Error(message); };
 const CID = /^[a-f0-9]{64}$/u;
+const FALLBACK_PROC_STATUS_RES = new Map<string, RegExp>();
+function procStatusField(status: string, name: string): string | undefined {
+  let re = FALLBACK_PROC_STATUS_RES.get(name);
+  if (!re) { re = new RegExp(`^${name}:\\s*(.+)$`, "mu"); FALLBACK_PROC_STATUS_RES.set(name, re); }
+  return re.exec(status)?.[1]?.trim();
+}
 export function providerFallbackNativeRecoveryContext(proof: object) {
   const held = proofs.get(proof); if (!held) throw new Error("A genuine authenticated fallback cleanup proof is required."); held.check(); return Object.freeze({ ...held });
 }
@@ -62,11 +68,11 @@ export async function verifyProviderFallbackRecovery(authority: object, sourceOw
     if (!/^[1-9][0-9]{0,19}$/u.test(birth) || !group.startsWith("0::/") || group.includes("\n") || group.includes("/../") || !["/docker/" + cid, "/docker-" + cid + ".scope"].some(suffix => group.endsWith(suffix))) fail("Fallback cleanup native process differs.");
     const value = { pid, birth, cgroup: "/sys/fs/cgroup" + group.slice(3) }, previous = observed.get(cid);
     if (previous && JSON.stringify(previous) !== JSON.stringify(value)) fail("Fallback authenticated native process was replaced.");
-    const status = read("/proc/" + pid + "/status"), field = (name: string) => new RegExp("^" + name + ":\\s*(.+)$", "mu").exec(status)?.[1]?.trim();
+    const status = read("/proc/" + pid + "/status"), field = (name: string) => procStatusField(status, name);
     if (read("/proc/" + pid + "/attr/current", 4096).trim() !== "docker-default (enforce)" || field("NoNewPrivs") !== "1" || field("Seccomp") !== "2" || ["CapEff", "CapPrm", "CapBnd"].some(name => !/^0+$/u.test(field(name) ?? ""))) fail("Fallback cleanup native process security changed.");
     observed.set(cid, value);
   };
-  const sourceIds = new Map<string, any>(source.roles.map((role: any) => [role.containerId, role]));
+    const sourceIds = new Map<string, any>(source.roles.map((role: any) => [role.containerId, role]));
   const targetIds = new Map<string, any>((target?.roles ?? []).map((role: any) => [role.containerId, role]));
   const absentProcesses = () => {
     for (const role of observed.values()) {
@@ -184,7 +190,7 @@ export async function verifyProviderFallbackReservationCancellation(authority: o
         if (signature !== role.configurationSha256 || row.Image !== record.imageId || row.State?.Running !== true || row.State.Status !== "running" || row.State.Pid !== role.pid || row.State.Paused || row.State.Restarting || row.State.Dead || row.RestartCount !== 0) fail("Fallback cancellation original role changed.");
         const stat = read("/proc/" + role.pid + "/stat"), birth = stat.slice(stat.lastIndexOf(") ") + 2).trim().split(/\s+/u)[19];
         if (birth !== role.birth || read("/proc/" + role.pid + "/cgroup").trim() !== "0::" + role.cgroup.slice("/sys/fs/cgroup".length) || read("/proc/" + role.pid + "/attr/current").trim() !== "docker-default (enforce)") fail("Fallback cancellation original process changed.");
-        const status = read("/proc/" + role.pid + "/status"), field = (name: string) => new RegExp("^" + name + ":\\s*(.+)$", "mu").exec(status)?.[1]?.trim();
+        const status = read("/proc/" + role.pid + "/status"), field = (name: string) => procStatusField(status, name);
         if (field("NoNewPrivs") !== "1" || field("Seccomp") !== "2" || ["CapEff", "CapPrm", "CapBnd"].some(name => !/^0+$/u.test(field(name) ?? ""))) fail("Fallback cancellation native security changed.");
         seen.add(cid); continue;
       }

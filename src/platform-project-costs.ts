@@ -21,6 +21,7 @@ export class ProjectCostError extends Error {
   declare readonly code: string;
   constructor(status: number, code: string, message: string) { super(message); this.name = "ProjectCostError"; this.status = status; this.code = code; }
 }
+const PLATFORM_COST_UTF8 = new TextEncoder();
 const meters: readonly ProjectCostMeter[] = ["storageByteMilliseconds", "transferBytes", "runtimeMilliseconds"];
 const fail = (status: number, code: string, message: string): never => { throw new ProjectCostError(status, code, message); };
 const integer = (value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number => {
@@ -40,7 +41,7 @@ const currency = (value: unknown): string => {
   return value as string;
 };
 const reason = (value: unknown): string => {
-  if (typeof value !== "string" || !value.trim() || new TextEncoder().encode(value).byteLength > 1_024 || /[\u0000-\u001f\u007f]/u.test(value)) fail(422, "COST_INPUT", "Record a reason up to 1024 UTF-8 bytes.");
+  if (typeof value !== "string" || !value.trim() || PLATFORM_COST_UTF8.encode(value).byteLength > 1_024 || /[\u0000-\u001f\u007f]/u.test(value)) fail(422, "COST_INPUT", "Record a reason up to 1024 UTF-8 bytes.");
   return value as string;
 };
 const exact = (value: unknown, keys: readonly string[]): Record<string, unknown> => {
@@ -173,7 +174,7 @@ export function openPlatformProjectCosts(sql: SQLiteInternal, options?: Platform
     } finally { finalChecks = parent; }
   };
   const parse = <T>(text: unknown): T => {
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > 16_384) fail(409, "COST_STORAGE_INVALID", "Retained cost metadata is invalid.");
+    if (typeof text !== "string" || PLATFORM_COST_UTF8.encode(text).byteLength > 16_384) fail(409, "COST_STORAGE_INVALID", "Retained cost metadata is invalid.");
     try { return JSON.parse(text as string); } catch { return fail(409, "COST_STORAGE_INVALID", "Retained cost metadata is invalid."); }
   };
   const snapshot = (projectId: string, month: string, retainedVersion?: number): ProjectCostSnapshot | null => {
@@ -245,7 +246,7 @@ export function openPlatformProjectCosts(sql: SQLiteInternal, options?: Platform
     check(authority, true);
     if (Number(sql.prepare("SELECT count(*) AS n FROM clank_project_cost_receipts").get()?.n) >= receipts) fail(409, "COST_CAPACITY", "Cost receipt history is full; reconcile capacity explicitly.");
     const result = JSON.stringify(value);
-    if (new TextEncoder().encode(result).byteLength > 16_384) fail(409, "COST_CAPACITY", "Cost acknowledgment exceeds its envelope.");
+    if (PLATFORM_COST_UTF8.encode(result).byteLength > 16_384) fail(409, "COST_CAPACITY", "Cost acknowledgment exceeds its envelope.");
     const inserted = sql.prepare("INSERT INTO clank_project_cost_receipts VALUES(?,?,?,?,?)").run(projectId, authority.actorId, operationId, request, result);
     const retained = sql.prepare("SELECT request,result FROM clank_project_cost_receipts WHERE project_id=? AND actor_id=? AND operation_id=?").get(projectId, authority.actorId, operationId);
     if (Number(inserted.changes) !== 1 || retained?.request !== request || retained.result !== result) fail(503, "COST_WRITE_FAILED", "Cost acknowledgment was not durably stored.");

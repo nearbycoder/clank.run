@@ -25,12 +25,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Select Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
       - name: Provision pinned external type tools
-        run: npm install --prefix "$RUNNER_TEMP/clank-type-tools" --ignore-scripts --no-package-lock --no-audit --no-fund typescript@5.9.3 @types/node@26.6.4
+        run: npm install --prefix "$RUNNER_TEMP/clank-type-tools" --ignore-scripts --no-package-lock --no-audit --no-fund typescript@5.9.3 @types/node@26.6.12
       - name: Verify semantic baseline and packed consumers
         run: |
           npm run build
@@ -50,7 +50,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Select Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
 
       - name: Select Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
@@ -116,7 +116,7 @@ jobs:
           persist-credentials: false
 
       - name: Select minimum Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.16"
           package-manager-cache: false
@@ -149,7 +149,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Select Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false

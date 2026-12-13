@@ -104,9 +104,18 @@ export class SQLiteTaskScheduler {
 }
 const scheduler = new SQLiteTaskScheduler();
 
+const SQLITE_TASK_UTF8 = new TextEncoder();
+let sqliteTaskPathPromise: Promise<any> | undefined;
+function loadSqliteTaskPath(): Promise<any> {
+  if (!sqliteTaskPathPromise) {
+    const pathName = "node:path";
+    sqliteTaskPathPromise = import(pathName);
+  }
+  return sqliteTaskPathPromise;
+}
+
 async function taskTenant(module: string, operation: string, args: readonly any[]): Promise<string> {
-  const pathName = "node:path";
-  const path = await import(pathName);
+  const path = await loadSqliteTaskPath();
   const input = module === "jobs" ? args[0]?.databasePath
     : operation === "applyMigrations" ? args[0]?.path
     : operation === "inspectProjectBucketUsage" ? path.join(args[0], args[1].id, "data", "catalog.sqlite") : args[0];
@@ -343,7 +352,7 @@ async function runSQLiteTaskOwned<T>(module: SQLiteTaskModule, operation: string
       operation,
       arguments: sandbox?.argumentsValue ?? trustedArguments ?? args,
     });
-    if (new TextEncoder().encode(request).byteLength > MAX_MESSAGE_BYTES) {
+    if (SQLITE_TASK_UTF8.encode(request).byteLength > MAX_MESSAGE_BYTES) {
       throw new Error("SQLite task request exceeds its limit.");
     }
     current();const child = spawn(executable, childArguments, {
@@ -373,7 +382,7 @@ async function runSQLiteTaskOwned<T>(module: SQLiteTaskModule, operation: string
       if (signal?.aborted) abort();
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
-        outputBytes += new TextEncoder().encode(chunk).byteLength;
+        outputBytes += typeof Buffer === "function" ? Buffer.byteLength(chunk, "utf8") : SQLITE_TASK_UTF8.encode(chunk).byteLength;
         if (outputBytes > MAX_MESSAGE_BYTES) {
           terminate(new Error("SQLite task response exceeds its limit."));
           return;

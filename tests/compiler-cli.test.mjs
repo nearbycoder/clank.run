@@ -1482,8 +1482,8 @@ test("create scaffolds a named, buildable authenticated application", async () =
     const agentGuide = await readFile(join(target, "AGENTS.md"), "utf8");
     assert.equal(packageJson.name, "team-tasks");
     assert.equal(packageJson.dependencies["@clank.run/framework"], `^${frameworkVersion}`);
-    assert.equal(packageJson.devDependencies.tailwindcss, "^4.2.4");
-    assert.equal(packageJson.devDependencies["@tailwindcss/cli"], "^4.2.4");
+    assert.equal(packageJson.devDependencies.tailwindcss, "^4.3.5");
+    assert.equal(packageJson.devDependencies["@tailwindcss/cli"], "^4.3.5");
     assert.match(packageJson.scripts.build, /--tailwind=src\/styles\.css/);
     assert.equal(packageJson.scripts.dev, "clank dev");
     assert.match(packageJson.scripts.test, /node --disable-warning=ExperimentalWarning --test/u);
@@ -1543,7 +1543,7 @@ test("create supports the minimal full-stack template and rejects unknown templa
     const readme = await readFile(join(target, "README.md"), "utf8");
     assert.equal(packageJson.name, "small-start");
     assert.equal(packageJson.dependencies["@clank.run/framework"], `^${frameworkVersion}`);
-    assert.equal(packageJson.devDependencies.tailwindcss, "^4.2.4");
+    assert.equal(packageJson.devDependencies.tailwindcss, "^4.3.5");
     assert.match(server, /const projectTitle = "Small Start"/u);
     assert.match(server, /title: projectTitle/u);
     assert.match(view, /const projectTitle = "Small Start"/u);

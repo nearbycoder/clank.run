@@ -4,6 +4,8 @@ import { s } from "./ai.ts";
 import { SQLITE_INTERNAL, isRetentionHeld, type SQLiteInternal } from "./sqlite-internal.ts";
 import { featureInput, featureTables, collaborativeMetadataTables, featureTransport, requireFeatureAccess, type FeatureMutation, type FeatureQuery } from "./feature-service.ts";
 
+const COLLAB_DOC_UTF8 = new TextEncoder();
+
 export interface CollaborativeDocument { readonly id: string; readonly text: string; readonly revision: number; readonly acceptedRevision?: number; }
 export interface CollaborativeEdit { readonly documentId: string; readonly operationId: string; readonly baseRevision: number; readonly start: number; readonly deleteCount: number; readonly insert: string; }
 export interface DocumentSelection { readonly revision: number; readonly anchor: number; readonly head: number; }
@@ -148,7 +150,15 @@ export async function openCollaborativeDocuments(options: CollaborativeDocuments
     setCursor: mutation({ args: { documentId: s.string({ min: 1, max: 200 }), revision: s.number({ integer: true, min: 1 }), anchor: s.number({ integer: true, min: 0 }), head: s.number({ integer: true, min: 0 }) }, agent: false, handler: (context, input) => {
       const selection = selectionAt(context, input.documentId, input); prunePresence();
       const key = JSON.stringify([input.documentId, context.auth.session!.id]), previous = presence.get(key);
-      if (!previous && (presence.size >= cursorMaximum || [...presence.values()].filter(entry => entry.documentId === input.documentId).length >= 100)) throw new BackendActionError(503, "CURSOR_CAPACITY", "Document presence capacity reached.");
+      if (!previous) {
+        let docCursors = 0;
+        if (presence.size < cursorMaximum) {
+          for (const entry of presence.values()) {
+            if (entry.documentId === input.documentId && ++docCursors >= 100) break;
+          }
+        }
+        if (presence.size >= cursorMaximum || docCursors >= 100) throw new BackendActionError(503, "CURSOR_CAPACITY", "Document presence capacity reached.");
+      }
       const cursor: DocumentCursor = { ...selection, id: previous?.cursor.id ?? `cursor_${crypto.randomUUID()}`, userId: context.auth.user!.id, expiresAt: Date.now() + cursorTtl };
       presence.set(key, { documentId: input.documentId, sessionId: context.auth.session!.id, cursor }); return cursor;
     } }),
@@ -179,7 +189,7 @@ export async function openCollaborativeDocuments(options: CollaborativeDocuments
       }
       if (current.revision !== input.baseRevision) throw new BackendActionError(409, "BRANCH_BASE_STALE", "Create a branch from the current document revision.");
       if (Number(native.prepare("SELECT count(*) AS count FROM clank_collaborativeBranches").get()?.count ?? 0) >= branchMaximum || table.query().where("documentId", input.documentId).limit(100).collect().length >= 100) throw new BackendActionError(503, "BRANCH_CAPACITY", "Branch receipt capacity reached; review retention before creating another branch.");
-      admitBranchBytes(new TextEncoder().encode(current.text).length * 2);
+      admitBranchBytes(COLLAB_DOC_UTF8.encode(current.text).length * 2);
       const id = table.insert({ key: input.id, documentId: input.documentId, name: input.name, authorId: context.auth.user!.id, baseRevision: current.revision, baseText: current.text, text: current.text, status: "draft", acceptedRevision: null, decidedFromVersion: null, decidedAgainstRevision: null }); return branchOutput(table.get(id)!);
     } }),
     readBranch: query({ args: { documentId: s.string({ min: 1, max: 200 }), id: s.string({ min: 1, max: 100 }) }, agent: false, handler: (context, { documentId, id }) => branchOutput(getBranch(context, documentId, id)) }),
@@ -191,7 +201,7 @@ export async function openCollaborativeDocuments(options: CollaborativeDocuments
       document(context, input.documentId, "edit"); const row = getBranch(context, input.documentId, input.id); requireFeatureAccess(row.authorId === context.auth.user!.id);
       if (row.status === "draft" && row._version === input.expectedVersion + 1 && row.text === input.text) return branchOutput(row);
       if (row.status !== "draft" || row._version !== input.expectedVersion) throw new BackendActionError(409, "BRANCH_STALE", "Draft changed or was submitted; reload it before editing.");
-      admitBranchBytes(new TextEncoder().encode(input.text).length - new TextEncoder().encode(row.text).length);
+      admitBranchBytes(COLLAB_DOC_UTF8.encode(input.text).length - COLLAB_DOC_UTF8.encode(row.text).length);
       context.db.table("collaborativeBranches").patch(row._id, { text: input.text }, { ifVersion: input.expectedVersion }); return branchOutput(getBranch(context, input.documentId, input.id));
     } }),
     proposeBranch: mutation({ args: { documentId: s.string({ min: 1, max: 200 }), id: s.string({ min: 1, max: 100 }), expectedVersion: s.number({ integer: true, min: 1 }) }, agent: false, handler: (context, input) => {

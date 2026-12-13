@@ -51,7 +51,7 @@ if (packageJson.bin?.["clank-platform"] !== "scripts/clank-platform.mjs") {
   fail("The clank-platform CLI entry point is missing or unexpected.");
 }
 if (packageJson.engines?.node !== ">=22.16 <27") fail("The supported Node range must be >=22.16 <27; Node 26 uses native type stripping.");
-if (packageJson.packageManager !== "npm@11.18.0") fail("The release npm version must remain pinned to 11.18.0.");
+if (packageJson.packageManager !== "npm@11.21.3") fail("The release npm version must remain pinned to 11.21.3.");
 pass("zero-dependency package metadata is constrained");
 
 const required = [

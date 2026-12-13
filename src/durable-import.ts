@@ -5,6 +5,8 @@ import { SQLITE_INTERNAL, isRetentionHeld, type SQLiteInternal } from "./sqlite-
 import { parseCsv, planCsvImport, type CsvColumn } from "./csv-import.ts";
 import { featureInput, featureTables, importMetadataTables, featureTransport, requireFeatureAccess, type FeatureMutation, type FeatureQuery } from "./feature-service.ts";
 
+const DURABLE_IMPORT_UTF8 = new TextEncoder();
+
 export type DurableImportState = "uploading" | "ready" | "running" | "failed" | "cancelled" | "completed";
 export interface DurableImportIssue { readonly row: number; readonly code: "INVALID_ROW" | "FORBIDDEN" | "DUPLICATE"; }
 export type DurableImportColumn<Values> = Omit<CsvColumn, "target"> & { target: Extract<keyof Values, string> };
@@ -192,7 +194,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
     }
     if (!effects.some(effect => effect.action === "invalid") && Number(count.count) + effects.filter(effect => effect.action === "insert").length > reviewLimits.targets) throw new BackendActionError(503, "IMPORT_TARGET_CAPACITY", "Accepted inserts would exceed the declared target record limit.");
     const value = { id: job._id, sourceHash: meta.sourceHash, processedRows: job.processedRows, revision: meta.revision, jobVersion: job._version, sourceBatchHash: hash(JSON.stringify(sourceBatch)), definitionHash, effects };
-    if (new TextEncoder().encode(JSON.stringify(value)).length > 1024 * 1024) throw new BackendActionError(400, "IMPORT_PREVIEW_BYTES", "Import preview exceeds 1 MiB; use a smaller batch size.");
+    if (DURABLE_IMPORT_UTF8.encode(JSON.stringify(value)).length > 1024 * 1024) throw new BackendActionError(400, "IMPORT_PREVIEW_BYTES", "Import preview exceeds 1 MiB; use a smaller batch size.");
     return { ...value, digest: hash(JSON.stringify(value)) };
   };
   const receipt = (context: any, job: any, key: string, fingerprint: string): DurableImportJob | undefined => {
@@ -210,7 +212,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
   const saveReceipt = (context: any, job: any, key: string, fingerprint: string, targets: string[] = []) => {
     const result = output(job), serialized = JSON.stringify(result), ids = JSON.stringify(targets);
     const capacity = native.prepare("SELECT count(*) AS count, coalesce(sum(length(CAST(json_extract(_data, '$.result') AS BLOB)) + length(CAST(json_extract(_data, '$.targets') AS BLOB))), 0) AS bytes FROM clank_durableImportOperations").get()!;
-    if (Number(capacity.count) >= reviewLimits.receipts || new TextEncoder().encode(serialized).length > 65536 || Number(capacity.bytes) + new TextEncoder().encode(serialized + ids).length > reviewLimits.receiptBytes) throw new BackendActionError(503, "IMPORT_RECEIPT_CAPACITY", "Import operation receipt capacity reached; review retention before accepting work.");
+    if (Number(capacity.count) >= reviewLimits.receipts || DURABLE_IMPORT_UTF8.encode(serialized).length > 65536 || Number(capacity.bytes) + DURABLE_IMPORT_UTF8.encode(serialized + ids).length > reviewLimits.receiptBytes) throw new BackendActionError(503, "IMPORT_RECEIPT_CAPACITY", "Import operation receipt capacity reached; review retention before accepting work.");
     context.db.table("durableImportOperations").insert({ key, jobId: job._id, fingerprint, result: serialized, targets: ids, expired: false });
     return result;
   };
@@ -231,7 +233,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
         if (input.sourceRows > maximum) return featureInput("Source exceeds the import row limit.");
         if (Number(native.prepare("SELECT count(*) AS count FROM clank_durableImportJobs").get()?.count ?? 0) >= maxJobs) throw new BackendActionError(503, "IMPORT_JOB_CAPACITY", "Import job receipt capacity reached.");
         if (table.query().where("state", "neq", "completed").where("state", "neq", "cancelled").limit(21).collect().length >= 20) return conflict("IMPORT_LIMIT", "Finish or cancel an existing import first.");
-        const meta: ImportReviewMetadata = { version: 1, definitionHash, sourceHash: input.sourceHash, sourceRows: input.sourceRows, headers, columns, initialMapping, sourceBytes: new TextEncoder().encode(JSON.stringify(headers) + "\n").length, duplicates: review.duplicates ?? "error", revision: 0, updatedRows: 0 };
+        const meta: ImportReviewMetadata = { version: 1, definitionHash, sourceHash: input.sourceHash, sourceRows: input.sourceRows, headers, columns, initialMapping, sourceBytes: DURABLE_IMPORT_UTF8.encode(JSON.stringify(headers) + "\n").length, duplicates: review.duplicates ?? "error", revision: 0, updatedRows: 0 };
         if (meta.sourceBytes > reviewLimits.source) return featureInput("Source headers exceed the canonical byte limit.");
         const id = table.insert({ key: input.key, name: input.name, state: "uploading", uploadedRows: 0, processedRows: 0, insertedRows: 0, skippedRows: 0, chunks: 0, nextChunk: 0, nextOffset: 0, issues: "[]", review: JSON.stringify(meta) });
         return output(table.get(id));
@@ -243,10 +245,10 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
         if (!Array.isArray(rows) || !rows.length || rows.length > 500 || rows.some(row => !Array.isArray(row) || row.length !== meta.headers.length || row.some(value => typeof value !== "string" || value.length > 65536))) return featureInput("Source chunks need 1–500 bounded raw CSV rows.");
         const contents = JSON.stringify(rows), existing = chunks.query().where("jobId", input.id).where("sequence", input.sequence).first();
         if (existing) { if (existing.contents !== contents) return conflict("IMPORT_CHUNK_CHANGED", "Immutable source rows differ from this chunk."); return output(job); }
-        const bytes = rows.reduce((sum, row) => sum + new TextEncoder().encode(JSON.stringify(row) + "\n").length, 0);
+        const bytes = rows.reduce((sum, row) => sum + DURABLE_IMPORT_UTF8.encode(JSON.stringify(row) + "\n").length, 0);
         if (job.state !== "uploading" || job.chunks !== input.sequence || job.uploadedRows + rows.length > meta.sourceRows || meta.sourceBytes + bytes > reviewLimits.source) return conflict("IMPORT_UPLOAD_STATE", "Source is sealed, out of sequence, or exceeds its declared bounds.");
         const capacity = native.prepare("SELECT count(*) AS count, coalesce(sum(length(CAST(json_extract(_data, '$.contents') AS BLOB))), 0) AS bytes FROM clank_durableImportChunks").get()!;
-        if (job.chunks >= maxChunks || Number(capacity.count) >= 10000 || Number(capacity.bytes) + new TextEncoder().encode(contents).length > maxStagedBytes) throw new BackendActionError(503, "IMPORT_STAGING_CAPACITY", "Import staging capacity reached.");
+        if (job.chunks >= maxChunks || Number(capacity.count) >= 10000 || Number(capacity.bytes) + DURABLE_IMPORT_UTF8.encode(contents).length > maxStagedBytes) throw new BackendActionError(503, "IMPORT_STAGING_CAPACITY", "Import staging capacity reached.");
         chunks.insert({ jobId: input.id, sequence: input.sequence, contents, rows: rows.length, digest: hash(contents) });
         context.db.table("durableImportJobs").patch(input.id, { chunks: job.chunks + 1, uploadedRows: job.uploadedRows + rows.length, review: JSON.stringify({ ...meta, sourceBytes: meta.sourceBytes + bytes }) });
         return output(context.db.table("durableImportJobs").get(input.id));
@@ -255,12 +257,12 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
         owner(context, input.expectedOwner); const job = getJob(context, input.id), meta = metadata(job);
         if (job.chunks !== input.chunks || job.state === "cancelled") return conflict("IMPORT_UPLOAD_STATE", "Import chunk count or state changed.");
         if (job.state !== "uploading") return output(job);
-        const digest = createHash("sha256").update(JSON.stringify(meta.headers) + "\n"); let rows = 0, bytes = new TextEncoder().encode(JSON.stringify(meta.headers) + "\n").length;
+        const digest = createHash("sha256").update(JSON.stringify(meta.headers) + "\n"); let rows = 0, bytes = DURABLE_IMPORT_UTF8.encode(JSON.stringify(meta.headers) + "\n").length;
         for (let sequence = 0; sequence < job.chunks; sequence++) {
           const chunk = context.db.table("durableImportChunks").query().where("jobId", input.id).where("sequence", sequence).first();
           if (!chunk) return conflict("IMPORT_CHUNK_MISSING", "Immutable source chunk is unavailable.");
           if (chunk.digest !== hash(chunk.contents)) return conflict("IMPORT_SOURCE_CHANGED", "Immutable source chunk checksum changed.");
-          for (const row of JSON.parse(chunk.contents)) { const text = JSON.stringify(row) + "\n"; digest.update(text); bytes += new TextEncoder().encode(text).length; rows++; }
+          for (const row of JSON.parse(chunk.contents)) { const text = JSON.stringify(row) + "\n"; digest.update(text); bytes += DURABLE_IMPORT_UTF8.encode(text).length; rows++; }
         }
         if (digest.digest("hex") !== meta.sourceHash || rows !== meta.sourceRows || rows !== job.uploadedRows || bytes !== meta.sourceBytes || bytes > reviewLimits.source) return conflict("IMPORT_SOURCE_CHANGED", "Uploaded rows do not match the canonical source identity.");
         context.db.table("durableImportJobs").patch(input.id, { state: rows ? "ready" : "completed" });
@@ -273,7 +275,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
         if (terminal(job) || start < job.processedRows + 2 || start > job.uploadedRows + 2) return conflict("IMPORT_SOURCE_WINDOW", "Only unprocessed immutable source rows are available.");
         const rows = sourceRows(context, job, start, input.limit), nextRow = rows.length && rows[rows.length - 1]!.row < job.uploadedRows + 1 ? rows[rows.length - 1]!.row + 1 : null;
         const result = { job: output(job), rows, nextRow };
-        if (new TextEncoder().encode(JSON.stringify(result)).length > 1024 * 1024) throw new BackendActionError(400, "IMPORT_SOURCE_BYTES", "Source window exceeds 1 MiB; request fewer rows.");
+        if (DURABLE_IMPORT_UTF8.encode(JSON.stringify(result)).length > 1024 * 1024) throw new BackendActionError(400, "IMPORT_SOURCE_BYTES", "Source window exceeds 1 MiB; request fewer rows.");
         return result;
       } }),
       correctMapping: mutation({ args: { id: s.id("durableImportJobs"), expectedOwner: s.string(), revision: s.number({ integer: true, min: 0 }), operationId: s.string({ min: 1, max: 100 }), columns: s.string({ max: 65536 }) }, agent: false, handler: (context, input) => {
@@ -295,7 +297,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
           const values: Record<string, unknown> = {};
           try { for (const [field, value] of Object.entries(row.values)) values[field] = target.fields[field]!.parse(value); } catch { return featureInput("Correction values must match target field types."); }
           const old = table.query().where("jobId", input.id).where("row", row.row).first(), contents = JSON.stringify({ ...(old ? JSON.parse(old.values) : {}), ...values });
-          if (new TextEncoder().encode(contents).length > 65536) return featureInput("Row corrections exceed 64 KiB.");
+          if (DURABLE_IMPORT_UTF8.encode(contents).length > 65536) return featureInput("Row corrections exceed 64 KiB.");
           if (old) { table.delete(old._id); if (!isRetentionHeld(native, "import", input.id)) native.purgeDeletedHistory("durableImportCorrections", old._id); }
           table.insert({ jobId: input.id, row: row.row, values: contents });
         }
@@ -346,7 +348,7 @@ export async function openDurableImport(options: DurableImportOptions): Promise<
       if (existing) { if (existing.contents !== contents) throw new BackendActionError(409, "IMPORT_CHUNK_CHANGED", "Previously uploaded rows differ from this chunk."); return output(job); }
       if (job.state !== "uploading" || job.chunks !== input.sequence || job.uploadedRows + records.length > maximum) throw new BackendActionError(409, "IMPORT_UPLOAD_STATE", "Import is sealed, out of sequence, or exceeds its row limit.");
       const capacity = native.prepare("SELECT count(*) AS count, coalesce(sum(length(CAST(json_extract(_data, '$.contents') AS BLOB))), 0) AS bytes FROM clank_durableImportChunks").get()!;
-      if (job.chunks >= maxChunks || Number(capacity.count) >= 10000 || Number(capacity.bytes) + new TextEncoder().encode(contents).length > maxStagedBytes) throw new BackendActionError(503, "IMPORT_STAGING_CAPACITY", "Import staging capacity reached; finish or cancel staged jobs.");
+      if (job.chunks >= maxChunks || Number(capacity.count) >= 10000 || Number(capacity.bytes) + DURABLE_IMPORT_UTF8.encode(contents).length > maxStagedBytes) throw new BackendActionError(503, "IMPORT_STAGING_CAPACITY", "Import staging capacity reached; finish or cancel staged jobs.");
       chunks.insert({ jobId: input.id, sequence: input.sequence, contents, rows: records.length, digest: "" });
       context.db.table("durableImportJobs").patch(input.id, { chunks: job.chunks + 1, uploadedRows: job.uploadedRows + records.length }); return output(context.db.table("durableImportJobs").get(input.id));
     } }),
@@ -446,7 +448,7 @@ export function createDurableImportClient<Values = Record<string, unknown>>(opti
       if (file.size > 5 * 1024 * 1024) throw new RangeError("Reviewable CSV imports are limited to 5 MiB.");
       const text = await file.text(); check(); const source = parseCsv(text, { maxRows: 50000 });
       const canonical = JSON.stringify(source.headers) + "\n" + source.rows.map(row => JSON.stringify(row) + "\n").join("");
-      const bytes = new TextEncoder().encode(canonical);
+      const bytes = DURABLE_IMPORT_UTF8.encode(canonical);
       if (bytes.length > 16 * 1024 * 1024) throw new RangeError("Canonical reviewable source exceeds 16 MiB.");
       const sourceHash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), value => value.toString(16).padStart(2, "0")).join(""); check();
       let existing: DurableImportJob | undefined;
@@ -456,7 +458,7 @@ export function createDurableImportClient<Values = Record<string, unknown>>(opti
       let sequence = 0, batch: (readonly string[])[] = [], size = 2;
       const send = async () => { if (!batch.length) return; check(); job = await client.mutate(api.appendReview, { id: job.id, expectedOwner, sequence: sequence++, rows: JSON.stringify(batch) }); check(); settingsSnapshot.progress?.(job); batch = []; size = 2; };
       for (const row of source.rows) {
-        const rowSize = new TextEncoder().encode(JSON.stringify(row)).length + 1;
+        const rowSize = DURABLE_IMPORT_UTF8.encode(JSON.stringify(row)).length + 1;
         if (rowSize > 4 * 1024 * 1024 - 2) throw new RangeError("Canonical source row exceeds the chunk limit.");
         if (batch.length >= 500 || size + rowSize > 4 * 1024 * 1024) await send(); batch.push(row); size += rowSize;
       }
@@ -472,7 +474,7 @@ export function createDurableImportClient<Values = Record<string, unknown>>(opti
       if (job.state !== "uploading") return job;
       let header: string | undefined, batch: string[] = [], sequence = 0, bytes = 0, rows = 0;
       const upload = async () => { if (!batch.length) return; const plan = planCsvImport(`${header}\n${batch.join("\n")}\n`, { columns, maxRows: 500 }); if (!plan.ok) throw new Error(`CSV validation failed at row ${rows + plan.issues[0]!.row}.`); settings.signal?.throwIfAborted(); job = await service.append(job.id, sequence++, plan.records); settings.progress?.(job); rows += batch.length; batch = []; bytes = 0; };
-      for await (const record of csvRecords(file, settings.signal)) { if (header === undefined) { header = record; continue; } const size = new TextEncoder().encode(record).length; if (batch.length >= 500 || bytes + size > 4 * 1024 * 1024) await upload(); batch.push(record); bytes += size; }
+      for await (const record of csvRecords(file, settings.signal)) { if (header === undefined) { header = record; continue; } const size = DURABLE_IMPORT_UTF8.encode(record).length; if (batch.length >= 500 || bytes + size > 4 * 1024 * 1024) await upload(); batch.push(record); bytes += size; }
       if (header === undefined) throw new Error("CSV needs a header row."); await upload(); job = await service.seal(job.id, sequence); settings.progress?.(job); return job;
     },
   }; return service;

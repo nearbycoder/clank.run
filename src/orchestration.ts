@@ -1394,8 +1394,10 @@ function randomToken(bytes: number): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 
+const ORCH_UTF8_ENCODER = new TextEncoder();
+
 async function digest(value: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", ORCH_UTF8_ENCODER.encode(value)));
   return base64Url(bytes);
 }
 
@@ -1406,8 +1408,8 @@ function syncDigest(value: string): string {
 }
 
 function safeEqual(left: string, right: string): boolean {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
+  const leftBytes = ORCH_UTF8_ENCODER.encode(left);
+  const rightBytes = ORCH_UTF8_ENCODER.encode(right);
   if (leftBytes.byteLength !== rightBytes.byteLength) return false;
   let difference = 0;
   for (let index = 0; index < leftBytes.byteLength; index++) difference |= leftBytes[index] ^ rightBytes[index];

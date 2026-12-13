@@ -114,7 +114,7 @@ export function createGithubActionsOidcVerifier(
           "RSASSA-PKCS1-v1_5",
           key,
           parsed.signature as BufferSource,
-          new TextEncoder().encode(parsed.signingInput),
+          OIDC_UTF8_ENCODER.encode(parsed.signingInput),
         );
         if (!valid) throw new Error("Invalid GitHub token signature.");
         return Object.freeze(parsed.identity);
@@ -153,7 +153,7 @@ async function fetchGithubKeys(fetcher: typeof fetch, now: number): Promise<Cach
       await response.body?.cancel();
       throw new Error("GitHub signing-key response is invalid.");
     }
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
+    value = JSON.parse(OIDC_STRICT_UTF8.decode(
       await readResponseBytes(response, MAX_JWKS_BYTES),
     ));
   } finally {
@@ -208,7 +208,7 @@ function parseToken(
   if (
     typeof token !== "string"
     || token.length < 100
-    || new TextEncoder().encode(token).byteLength > MAX_TOKEN_BYTES
+    || OIDC_UTF8_ENCODER.encode(token).byteLength > MAX_TOKEN_BYTES
     || /[^A-Za-z0-9_.-]/u.test(token)
   ) {
     throw new Error("GitHub token is invalid.");
@@ -390,9 +390,13 @@ function secureAudience(value: unknown): string {
   return url.origin;
 }
 
+const OIDC_UTF8_ENCODER = new TextEncoder();
+const OIDC_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const HEX_LOWER_RE = /^[a-f0-9]+$/u;
+
 function jsonSegment(value: string, maximum: number): unknown {
   const bytes = base64Url(value, maximum);
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  return JSON.parse(OIDC_STRICT_UTF8.decode(bytes));
 }
 
 function base64Url(value: string, maximum: number): Uint8Array {
@@ -423,7 +427,7 @@ function claimDigits(value: unknown, minimum: number, maximum: number): string {
 
 function claimHex(value: unknown, length: number): string {
   const text = claimString(value, length, length);
-  if (!new RegExp(`^[a-f0-9]{${length}}$`, "u").test(text)) {
+  if (text.length !== length || !HEX_LOWER_RE.test(text)) {
     throw new TypeError("GitHub OIDC claim is invalid.");
   }
   return text;

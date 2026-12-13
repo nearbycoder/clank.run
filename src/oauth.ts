@@ -1311,9 +1311,26 @@ function agentAccessPage<Profile extends object>(
   );
 }
 
+const OAUTH_UTF8_ENCODER = new TextEncoder();
+const OAUTH_UTF8_DECODER = new TextDecoder();
+const OAUTH_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const TOKEN_PAIR_STRINGS = [
+  "accessToken",
+  "accessHash",
+  "refreshToken",
+  "refreshHash",
+  "userId",
+  "clientId",
+  "scope",
+  "resource",
+  "familyId",
+] as const;
+const TOKEN_PAIR_NUMBERS = ["createdAt", "accessExpiresAt", "refreshExpiresAt"] as const;
+
 function timeElement(value: number): string {
   const iso = new Date(value).toISOString();
-  return `<time datetime="${iso}">${iso.replace("T", " ").replace(".000Z", " UTC")}</time>`;
+  const formatted = iso.endsWith(".000Z") ? `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC` : iso.replace("T", " ");
+  return `<time datetime="${iso}">${formatted}</time>`;
 }
 
 function privateJson(value: unknown): Response {
@@ -1844,7 +1861,7 @@ async function readBoundedText(request: Request, maxBytes: number): Promise<stri
     throw error;
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return OAUTH_STRICT_UTF8.decode(bytes);
   } catch {
     throw new OAuthRequestError("invalid_request", "Request body must be valid UTF-8.");
   }
@@ -1925,7 +1942,7 @@ function randomToken(bytes: number): string {
 }
 
 async function digest(value: string): Promise<string> {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const bytes = await crypto.subtle.digest("SHA-256", OAUTH_UTF8_ENCODER.encode(value));
   return base64url(new Uint8Array(bytes));
 }
 
@@ -1938,8 +1955,8 @@ async function encryptRefreshRetry(
   const encrypted = await crypto.subtle.encrypt({
     name: "AES-GCM",
     iv,
-    additionalData: new TextEncoder().encode(`clank-refresh-retry-v1\0${predecessorHash}`),
-  }, await refreshRetryKey(rawRefresh), new TextEncoder().encode(JSON.stringify(pair)));
+    additionalData: OAUTH_UTF8_ENCODER.encode(`clank-refresh-retry-v1\0${predecessorHash}`),
+  }, await refreshRetryKey(rawRefresh), OAUTH_UTF8_ENCODER.encode(JSON.stringify(pair)));
   return `v1.${base64url(iv)}.${base64url(new Uint8Array(encrypted))}`;
 }
 
@@ -1953,36 +1970,24 @@ async function decryptRefreshRetry(
   const decrypted = await crypto.subtle.decrypt({
     name: "AES-GCM",
     iv: fromBase64url(parts[1]!) as BufferSource,
-    additionalData: new TextEncoder().encode(`clank-refresh-retry-v1\0${predecessorHash}`),
+    additionalData: OAUTH_UTF8_ENCODER.encode(`clank-refresh-retry-v1\0${predecessorHash}`),
   }, await refreshRetryKey(rawRefresh), fromBase64url(parts[2]!) as BufferSource);
-  return preparedTokenPair(JSON.parse(new TextDecoder().decode(decrypted)));
+  return preparedTokenPair(JSON.parse(OAUTH_UTF8_DECODER.decode(decrypted)));
 }
 
 async function refreshRetryKey(rawRefresh: string): Promise<CryptoKey> {
   const material = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(`clank-refresh-retry-key-v1\0${rawRefresh}`),
+    OAUTH_UTF8_ENCODER.encode(`clank-refresh-retry-key-v1\0${rawRefresh}`),
   );
   return crypto.subtle.importKey("raw", material, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
 function preparedTokenPair(value: unknown): PreparedTokenPair {
   if (!isRecord(value)) throw new Error("Invalid refresh retry payload.");
-  const strings = [
-    "accessToken",
-    "accessHash",
-    "refreshToken",
-    "refreshHash",
-    "userId",
-    "clientId",
-    "scope",
-    "resource",
-    "familyId",
-  ] as const;
-  const numbers = ["createdAt", "accessExpiresAt", "refreshExpiresAt"] as const;
   if (
-    strings.some((key) => typeof value[key] !== "string")
-    || numbers.some((key) => !Number.isSafeInteger(value[key]))
+    TOKEN_PAIR_STRINGS.some((key) => typeof value[key] !== "string")
+    || TOKEN_PAIR_NUMBERS.some((key) => !Number.isSafeInteger(value[key]))
   ) throw new Error("Invalid refresh retry payload.");
   return value as unknown as PreparedTokenPair;
 }
@@ -2005,8 +2010,8 @@ function fromBase64url(value: string): Uint8Array {
 }
 
 function constantTimeEqual(left: string, right: string): boolean {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
+  const leftBytes = OAUTH_UTF8_ENCODER.encode(left);
+  const rightBytes = OAUTH_UTF8_ENCODER.encode(right);
   let difference = leftBytes.byteLength ^ rightBytes.byteLength;
   const length = Math.max(leftBytes.byteLength, rightBytes.byteLength);
   for (let index = 0; index < length; index++) {

@@ -7,6 +7,8 @@ import { homedir, hostname, platform as operatingSystem } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+const CLI_STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const CLI_PRICE_FORMATTERS = new Map();
 import {
   createDeploymentBundle,
   decodeDeploymentBundle,
@@ -2967,7 +2969,7 @@ export async function requestGithubActionsOidcToken(
   let payload;
   try {
     const bytes = await readResponseBytes(response, 32 * 1024);
-    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    payload = JSON.parse(CLI_STRICT_UTF8.decode(bytes));
   } catch {
     throw new CliError("GitHub returned an invalid OIDC response.", "GITHUB_OIDC_UNAVAILABLE");
   }
@@ -3089,7 +3091,7 @@ async function resolveGithubRepository(repository, explicit) {
   }
   let payload;
   try {
-    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
+    payload = JSON.parse(CLI_STRICT_UTF8.decode(
       await readResponseBytes(response, 256 * 1024),
     ));
   } catch {
@@ -3818,7 +3820,7 @@ async function fetchPlatformJson(url, init, timeoutMs) {
 
   let text;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = CLI_STRICT_UTF8.decode(bytes);
   } catch {
     throw new CliError(`Platform returned invalid UTF-8 (${response.status}).`);
   }
@@ -4049,7 +4051,7 @@ async function readBoundedTextFile(path, label, maximum = MAX_LOCAL_CONFIG_BYTES
     const buffer = Buffer.allocUnsafe(maximum + 1); let length = 0;
     while (length < buffer.length) { const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null); if (!bytesRead) break; length += bytesRead; }
     if (length > maximum) throw new CliError(`${label} exceeds ${maximum} bytes.`);
-    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length));
+    return CLI_STRICT_UTF8.decode(buffer.subarray(0, length));
   } finally { await handle.close(); }
 }
 
@@ -4374,11 +4376,15 @@ function formatCliBytes(value) {
 function formatCliPrice(value) {
   const currency = String(value?.currency ?? "").toUpperCase();
   const amount = Number(value?.amount);
-  const formatter = new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency,
-    currencyDisplay: "narrowSymbol",
-  });
+  let formatter = CLI_PRICE_FORMATTERS.get(currency);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      currencyDisplay: "narrowSymbol",
+    });
+    if (CLI_PRICE_FORMATTERS.size < 64) CLI_PRICE_FORMATTERS.set(currency, formatter);
+  }
   const digits = formatter.resolvedOptions().maximumFractionDigits;
   return formatter.format(amount / (10 ** digits));
 }
