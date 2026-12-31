@@ -2,13 +2,16 @@ import { agentSetupPrompt } from "./agent-setup-prompt.js";
 import { installMarketingPromptCopy } from "./platform-marketing-copy.ts";
 
 const promptScript = `(${installMarketingPromptCopy.toString()})();`;
-let promptScriptHash: Promise<string> | undefined;
+// Counts visits with bloodhog, on the homepage of clank.run only: other installations send nothing.
+const statsOrigin = "https://app.bloodhog.com";
+const statsScript = `(async u=>{try{await fetch(u,{referrerPolicy:"no-referrer"});await import(u)}catch{}})("${statsOrigin}/t.js?k=bhp_avUKV2_b1bv9U_X_ZzNpAOum-qmStihXw-9i3BYb4AI")`;
+let scriptHashes: Promise<string[]> | undefined;
 
 /** Renders Clank's public, dependency-free marketing homepage. */
 export async function platformMarketingPage(publicUrl: string): Promise<Response> {
-  promptScriptHash ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(promptScript))
-    .then((digest) => btoa(String.fromCharCode(...new Uint8Array(digest))));
-  const scriptHash = await promptScriptHash;
+  scriptHashes ??= Promise.all([promptScript, statsScript].map(sha256));
+  const [promptScriptHash, statsScriptHash] = await scriptHashes;
+  const counted = new URL(publicUrl).hostname === "clank.run";
   const canonicalUrl = escapeHtml(new URL("/", publicUrl).href);
   const body = `<!doctype html>
 <html lang="en">
@@ -26,7 +29,8 @@ export async function platformMarketingPage(publicUrl: string): Promise<Response
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" href="/brand/clank-mark-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
-  <title>Clank — Build for people and agents</title>
+  <title>Clank — Build for people and agents</title>${counted ? `
+  <script referrerpolicy="no-referrer">${statsScript}</script>` : ""}
   <style>
     :root{color-scheme:dark;--ink:#080a08;--surface:#0d100d;--surface-2:#121612;--surface-3:#171c17;--line:#272e27;--line-bright:#3a4439;--paper:#f4f6ee;--muted:#9ca69a;--quiet:#6e786d;--lime:#baf76a;--lime-deep:#8fcf3d;--cyan:#78e5d5;--violet:#b7a8ff;--amber:#ffd37b;--max:1240px;--radius:20px;--shadow:0 40px 120px rgba(0,0,0,.42)}
     *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:92px}body{margin:0;min-width:320px;background:var(--ink);color:var(--paper);font:15px/1.55 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}a{color:inherit}button{font:inherit}.skip{position:fixed;z-index:100;left:16px;top:12px;padding:10px 14px;background:var(--paper);color:var(--ink);border-radius:9px;transform:translateY(-160%)}.skip:focus{transform:none}.shell{width:min(calc(100% - 40px),var(--max));margin-inline:auto}.site-header{height:78px;display:flex;align-items:center;position:relative;z-index:20}.wordmark{display:inline-flex;align-items:center;gap:10px;text-decoration:none;font-weight:780;letter-spacing:-.02em}.wordmark img{width:25px;height:25px}.wordmark small{color:var(--quiet);font-size:10px;text-transform:uppercase;letter-spacing:.14em;margin-left:3px}.desktop-nav{margin-left:auto;display:flex;align-items:center;gap:6px}.desktop-nav>a{color:var(--muted);text-decoration:none;font-size:13px;font-weight:650;padding:9px 11px;border-radius:9px;transition:.18s}.desktop-nav>a:hover{color:var(--paper);background:var(--surface-2)}.desktop-nav .login{border:1px solid var(--line);margin-left:6px}.desktop-nav .start{background:var(--paper);color:var(--ink);padding-inline:15px}.desktop-nav .start:hover{background:var(--lime);color:var(--ink)}.mobile-nav{display:none;margin-left:auto;position:relative}.mobile-nav summary{list-style:none;width:44px;height:44px;border:1px solid var(--line);border-radius:11px;display:grid;place-items:center;cursor:pointer;position:relative}.mobile-nav summary::-webkit-details-marker{display:none}.mobile-nav summary:before,.mobile-nav summary:after{content:"";position:absolute;left:50%;top:50%;width:17px;height:1.5px;background:var(--paper);transition:.18s;transform-origin:center}.mobile-nav summary:before{transform:translate(-50%,calc(-50% - 4px))}.mobile-nav summary:after{transform:translate(-50%,calc(-50% + 4px))}.mobile-nav[open] summary:before{transform:translate(-50%,-50%) rotate(45deg)}.mobile-nav[open] summary:after{transform:translate(-50%,-50%) rotate(-45deg)}.mobile-menu{position:absolute;right:0;top:52px;width:220px;padding:8px;border:1px solid var(--line);background:#101310;border-radius:14px;box-shadow:var(--shadow);display:grid}.mobile-menu a{padding:11px 12px;border-radius:8px;text-decoration:none;color:var(--muted)}.mobile-menu a:hover{background:var(--surface-3);color:var(--paper)}.mobile-menu a:last-child{background:var(--lime);color:#15200b;font-weight:750;margin-top:4px}
@@ -142,7 +146,7 @@ export async function platformMarketingPage(publicUrl: string): Promise<Response
       "content-type": "text/html; charset=utf-8",
       "cache-control": "public, max-age=0, must-revalidate",
       "vary": "cookie",
-      "content-security-policy": `default-src 'self'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`,
+      "content-security-policy": `default-src 'self'; script-src 'sha256-${promptScriptHash}'${counted ? ` 'sha256-${statsScriptHash}' ${statsOrigin}; connect-src 'self' ${statsOrigin}` : ""}; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`,
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "strict-origin-when-cross-origin",
@@ -150,6 +154,11 @@ export async function platformMarketingPage(publicUrl: string): Promise<Response
       "cross-origin-opener-policy": "same-origin",
     },
   });
+}
+
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
 function escapeHtml(value: string): string {
